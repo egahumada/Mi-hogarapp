@@ -585,7 +585,30 @@ create policy "Household members manage monthly_history"
   with check (public.is_household_member(household_id));
 
 -- ----------------------------------------------------------------------------
--- 6. REALTIME PUBLICATION
+-- 6. PERMISOS EXPLÍCITOS PARA USUARIOS AUTENTICADOS
+-- ----------------------------------------------------------------------------
+grant usage on schema public to authenticated;
+
+grant select, insert, update, delete on
+  public.households,
+  public.household_members,
+  public.household_invitations,
+  public.shopping_lists,
+  public.budgets,
+  public.products,
+  public.monthly_history
+to authenticated;
+
+grant execute on function
+  public.is_household_member(uuid),
+  public.is_household_admin(uuid),
+  public.create_household(text, text),
+  public.create_household_invitation(uuid, text, text, integer),
+  public.accept_household_invitation(text, text)
+to authenticated;
+
+-- ----------------------------------------------------------------------------
+-- 7. REALTIME PUBLICATION
 -- ----------------------------------------------------------------------------
 do $$
 begin

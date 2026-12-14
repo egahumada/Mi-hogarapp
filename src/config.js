@@ -4,8 +4,8 @@
 const STORAGE_CONFIG_KEY = 'mi_hogar_supabase_config';
 
 export const DEFAULT_CONFIG = {
-  SUPABASE_URL: '',
-  SUPABASE_ANON_KEY: '',
+  SUPABASE_URL: 'https://hpzpuljdqbnrbngfdhfi.supabase.co',
+  SUPABASE_ANON_KEY: 'sb_publishable_cQJCABZMO2lIvk6zJnGLBg__kyQJjay',
 };
 
 export function getSupabaseConfig() {

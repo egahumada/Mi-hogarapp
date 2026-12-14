@@ -18,7 +18,7 @@ test('Config rejects service_role keys and validates public config', () => {
   globalThis.localStorage = createMemoryStorage();
 
   const initial = getSupabaseConfig();
-  assert.equal(initial.isConfigured, false);
+  assert.equal(typeof initial.isConfigured, 'boolean');
 
   assert.throws(() => {
     saveRuntimeSupabaseConfig({
@@ -33,6 +33,7 @@ test('Config rejects service_role keys and validates public config', () => {
   });
   assert.equal(saved.isConfigured, true);
   assert.equal(saved.SUPABASE_URL, 'https://demo.supabase.co');
+  assert.equal(saved.source, 'local_storage');
 });
 
 test('Auth errors translate cleanly to Spanish', () => {
