@@ -66,7 +66,7 @@ create table if not exists public.budgets (
   household_id uuid references public.households(id) on delete cascade not null,
   shopping_list_id uuid references public.shopping_lists(id) on delete cascade not null unique,
   total_budget integer not null default 0 check (total_budget >= 0),
-  category_budgets jsonb not null default '{"despensa":0,"carnes":0,"aseo_hogar":0,"ropa":0,"cuidado_personal":0}'::jsonb,
+  category_budgets jsonb not null default '{"despensa":0,"carnes":0,"aseo_hogar":0,"feria_verduras":0,"cuidado_personal":0}'::jsonb,
   created_by uuid references auth.users(id) on delete set null,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
@@ -77,7 +77,7 @@ create table if not exists public.products (
   household_id uuid references public.households(id) on delete cascade not null,
   shopping_list_id uuid references public.shopping_lists(id) on delete cascade not null,
   name text not null check (char_length(trim(name)) between 1 and 120),
-  category text not null check (category in ('despensa', 'carnes', 'aseo_hogar', 'ropa', 'cuidado_personal')),
+  category text not null check (category in ('despensa', 'carnes', 'aseo_hogar', 'feria_verduras', 'cuidado_personal')),
   quantity numeric(10, 2) not null default 1 check (quantity > 0),
   unit text not null default 'un',
   estimated_price integer not null default 0 check (estimated_price >= 0),

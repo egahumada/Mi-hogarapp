@@ -23,11 +23,11 @@ export const CATEGORIES = [
     description: 'Detergente, cloro, papel y limpieza',
   },
   {
-    id: 'ropa',
-    label: 'Ropa',
-    color: '#6366f1',
-    softBg: 'rgba(99, 102, 241, 0.12)',
-    description: 'Vestuario, calzado y textiles del hogar',
+    id: 'feria_verduras',
+    label: 'Feria y Verduras',
+    color: '#65a30d',
+    softBg: 'rgba(101, 163, 13, 0.14)',
+    description: 'Frutas, verduras, papas, cebollas, tomates, lechugas y feria',
   },
   {
     id: 'cuidado_personal',
@@ -39,6 +39,30 @@ export const CATEGORIES = [
 ];
 
 export const CATEGORY_MAP = Object.fromEntries(CATEGORIES.map((c) => [c.id, c]));
+
+export const LEGACY_CATEGORY_MAP = {
+  ropa: 'feria_verduras',
+};
+
+export function normalizeShoppingCategory(category) {
+  const mapped = LEGACY_CATEGORY_MAP[category] || category;
+  return CATEGORY_MAP[mapped] ? mapped : 'despensa';
+}
+
+export const PANTRY_CATEGORIES = [
+  { id: 'frutas_verduras', label: 'Frutas y verduras', color: '#65a30d', shoppingCategory: 'feria_verduras' },
+  { id: 'carnes', label: 'Carnes', color: '#e11d48', shoppingCategory: 'carnes' },
+  { id: 'lacteos', label: 'Lácteos', color: '#0ea5e9', shoppingCategory: 'despensa' },
+  { id: 'despensa', label: 'Despensa', color: '#d97706', shoppingCategory: 'despensa' },
+  { id: 'congelados', label: 'Congelados', color: '#06b6d4', shoppingCategory: 'despensa' },
+  { id: 'bebidas', label: 'Bebidas', color: '#8b5cf6', shoppingCategory: 'despensa' },
+  { id: 'aseo', label: 'Aseo', color: '#0284c7', shoppingCategory: 'aseo_hogar' },
+  { id: 'otros', label: 'Otros', color: '#64748b', shoppingCategory: 'cuidado_personal' },
+];
+
+export const PANTRY_CATEGORY_MAP = Object.fromEntries(
+  PANTRY_CATEGORIES.map((c) => [c.id, c])
+);
 
 export const UNITS = [
   { id: 'un', label: 'un (unidad)' },
@@ -66,7 +90,19 @@ export function createEmptyCategoryBudgets() {
     despensa: 0,
     carnes: 0,
     aseo_hogar: 0,
-    ropa: 0,
+    feria_verduras: 0,
     cuidado_personal: 0,
   };
+}
+
+export function normalizeCategoryBudgets(rawBudgets = {}) {
+  const next = createEmptyCategoryBudgets();
+  for (const key of Object.keys(next)) {
+    next[key] = Number(rawBudgets?.[key] ?? 0) || 0;
+  }
+  // Migrar saldo histórico de categoría legacy 'ropa' hacia 'feria_verduras' sin perder presupuesto
+  if (rawBudgets && Number(rawBudgets.ropa) > 0 && !Number(rawBudgets.feria_verduras)) {
+    next.feria_verduras = Number(rawBudgets.ropa) || 0;
+  }
+  return next;
 }

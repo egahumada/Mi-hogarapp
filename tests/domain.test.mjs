@@ -110,7 +110,7 @@ test('Month key helpers work across year boundaries', () => {
 test('Five exact categories are defined', () => {
   assert.deepEqual(
     CATEGORIES.map((c) => c.label),
-    ['Despensa', 'Carnes', 'Aseo del hogar', 'Ropa', 'Cuidado personal']
+    ['Despensa', 'Carnes', 'Aseo del hogar', 'Feria y Verduras', 'Cuidado personal']
   );
 });
 

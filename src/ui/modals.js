@@ -1,6 +1,7 @@
-import { CATEGORIES, PRODUCT_STATUS, UNITS } from '../domain/constants.js';
+import { CATEGORIES, PRODUCT_STATUS, UNITS, normalizeShoppingCategory } from '../domain/constants.js';
 import { formatCLP, parseQuantity, sanitizeCLP } from '../domain/currency.js';
 import { formatMonthLabel, getNextMonthKey } from '../domain/dates.js';
+import { findMatchingPantryItem, getExpirationInfo } from '../domain/pantry.js';
 import { escapeHtml } from './icons.js';
 
 function getModalRoot() {
@@ -46,9 +47,9 @@ export function mountModal(title, bodyHtml, { onMount } = {}) {
   }
 }
 
-export function openProductModal({ product = null, defaultCategory = 'despensa', onSave }) {
+export function openProductModal({ product = null, defaultCategory = 'despensa', pantryItems = [], onSave }) {
   const isEdit = Boolean(product);
-  const initialCategory = product?.category || defaultCategory || 'despensa';
+  const initialCategory = normalizeShoppingCategory(product?.category || defaultCategory || 'despensa');
   const initialUnit = product?.unit || 'un';
   const initialQty = product?.quantity ?? 1;
   const initialEst = product?.estimatedPrice ?? '';
@@ -72,6 +73,7 @@ export function openProductModal({ product = null, defaultCategory = 'despensa',
       <div class="field">
         <label class="field-label" for="prod-name">Nombre del producto *</label>
         <input id="prod-name" class="input" type="text" required maxlength="80" placeholder="Ej: Arroz grado 1, Pechuga de pollo" value="${escapeHtml(product?.name || '')}" />
+        <div id="prod-pantry-warning" class="alert-banner is-warning" style="display:none; padding:8px 10px; font-size:0.78rem; margin-top:4px;"></div>
       </div>
 
       <div class="field">
@@ -135,11 +137,27 @@ export function openProductModal({ product = null, defaultCategory = 'despensa',
     onMount: () => {
       const form = document.getElementById('product-form');
       const nameEl = document.getElementById('prod-name');
+      const pantryWarningEl = document.getElementById('prod-pantry-warning');
       const qtyEl = document.getElementById('prod-qty');
       const estEl = document.getElementById('prod-est');
       const hintEl = document.getElementById('prod-est-hint');
       const modeBtns = Array.from(document.querySelectorAll('[data-price-mode]'));
       let priceMode = 'total';
+
+      function updatePantryDuplicateWarning() {
+        if (!pantryWarningEl) return;
+        const match = findMatchingPantryItem(pantryItems, { name: nameEl?.value || '' });
+        if (match && Number(match.quantity) > 0) {
+          const exp = getExpirationInfo(match.expirationDate);
+          pantryWarningEl.style.display = 'flex';
+          pantryWarningEl.innerHTML = `<div><strong>Ya disponible en Despensa:</strong> ${escapeHtml(match.name)} (${escapeHtml(match.quantity)} ${escapeHtml(match.unit)})${exp.label ? ` · ${escapeHtml(exp.label)}` : ''}.</div>`;
+        } else {
+          pantryWarningEl.style.display = 'none';
+          pantryWarningEl.innerHTML = '';
+        }
+      }
+      nameEl?.addEventListener('input', updatePantryDuplicateWarning);
+      updatePantryDuplicateWarning();
 
       function updateHint() {
         const raw = sanitizeCLP(estEl.value);
@@ -210,7 +228,7 @@ export function openProductModal({ product = null, defaultCategory = 'despensa',
   });
 }
 
-export function openPurchaseModal({ product, onConfirm }) {
+export function openPurchaseModal({ product, pantryMatch = null, onConfirm }) {
   const est = sanitizeCLP(product.estimatedPrice);
   const initialVal = product.actualPrice !== null && product.actualPrice !== undefined ? product.actualPrice : est;
 
@@ -221,6 +239,11 @@ export function openPurchaseModal({ product, onConfirm }) {
         <div style="font-size:0.82rem; color:var(--text-muted); margin-top:3px;">
           Estimado: <strong>${formatCLP(est)}</strong> · Cantidad: ${escapeHtml(product.quantity)} ${escapeHtml(product.unit)}
         </div>
+        ${
+          pantryMatch && Number(pantryMatch.quantity) > 0
+            ? `<div style="font-size:0.78rem; color:var(--warning); margin-top:4px; font-weight:600;">En despensa actual: ${escapeHtml(pantryMatch.quantity)} ${escapeHtml(pantryMatch.unit)} disponibles</div>`
+            : ''
+        }
       </div>
 
       <div class="field">
@@ -231,6 +254,11 @@ export function openPurchaseModal({ product, onConfirm }) {
         </div>
         <span id="purchase-diff-hint" class="field-hint"></span>
       </div>
+
+      <label style="display:flex; align-items:flex-start; gap:8px; padding:10px 12px; background:var(--surface-alt); border-radius:var(--radius-sm); font-size:0.83rem; cursor:pointer;">
+        <input type="checkbox" id="purchase-update-pantry" style="margin-top:3px;" />
+        <span>Actualizar inventario de <strong>Despensa</strong> al confirmar (+${escapeHtml(parseQuantity(product.quantity))} ${escapeHtml(product.unit)})</span>
+      </label>
 
       <div class="modal-footer">
         <button type="button" class="btn btn-secondary" style="flex:1" id="purchase-cancel-btn">Cancelar</button>
@@ -270,7 +298,8 @@ export function openPurchaseModal({ product, onConfirm }) {
       document.getElementById('purchase-form')?.addEventListener('submit', async (e) => {
         e.preventDefault();
         const actualPrice = sanitizeCLP(input.value);
-        await onConfirm(actualPrice);
+        const updatePantry = Boolean(document.getElementById('purchase-update-pantry')?.checked);
+        await onConfirm(actualPrice, { updatePantry });
         closeModal();
       });
     },

@@ -98,4 +98,32 @@ export class StorageAdapter {
   async remapMonthId(_oldMonthId, canonicalMonth) {
     return canonicalMonth;
   }
+
+  async getPantryItems(_householdId = null) {
+    return [];
+  }
+
+  async getPantryItemById(_id) {
+    return null;
+  }
+
+  async savePantryItem(item) {
+    return item;
+  }
+
+  async deletePantryItem(_id) {}
+
+  async getReceipts(_householdId = null) {
+    return [];
+  }
+
+  async getReceiptById(_id) {
+    return null;
+  }
+
+  async saveReceipt(receipt) {
+    return receipt;
+  }
+
+  async deleteReceipt(_id) {}
 }

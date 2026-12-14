@@ -64,7 +64,7 @@ create table if not exists public.catalog_products (
   household_id uuid references public.households(id) on delete cascade,
   name text not null check (char_length(trim(name)) between 1 and 160),
   brand text not null default '',
-  category text not null default 'despensa' check (category in ('despensa', 'carnes', 'aseo_hogar', 'ropa', 'cuidado_personal')),
+  category text not null default 'despensa' check (category in ('despensa', 'carnes', 'aseo_hogar', 'feria_verduras', 'cuidado_personal')),
   barcode text not null default '',
   format_label text not null default '',
   net_content numeric(10, 3) check (net_content is null or net_content > 0),

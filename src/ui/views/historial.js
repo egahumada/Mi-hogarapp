@@ -5,7 +5,7 @@ import { formatShortDate, formatShortMonthLabel } from '../../domain/dates.js';
 import { escapeHtml } from '../icons.js';
 
 export function renderHistorialView(container, state, actions) {
-  const { months, allProducts, snapshots, activeMonth } = state;
+  const { months, allProducts, snapshots, activeMonth, receipts = [] } = state;
 
   const snapByMonthId = new Map(snapshots.map((s) => [s.monthId, s]));
 
@@ -142,9 +142,46 @@ export function renderHistorialView(container, state, actions) {
         })
         .join('')}
     </div>
+
+    <section class="card form-stack" style="margin-top:4px;">
+      <div class="section-header">
+        <div>
+          <h2 class="section-title">Boletas escaneadas</h2>
+          <p class="section-subtitle">${receipts.length} ${receipts.length === 1 ? 'boleta guardada' : 'boletas guardadas'} en el hogar</p>
+        </div>
+        <button type="button" class="btn btn-secondary btn-sm" id="hist-scan-receipt-btn">Escanear boleta</button>
+      </div>
+      ${
+        receipts.length === 0
+          ? `<div style="font-size:0.82rem; color:var(--text-muted);">Aún no hay boletas registradas. Escanea una boleta desde Compras, Despensa o aquí mismo.</div>`
+          : receipts
+              .slice(0, 12)
+              .map(
+                (rec) => `
+          <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; padding:10px; background:var(--surface-alt); border-radius:var(--radius-sm);">
+            <div>
+              <div style="font-weight:700; font-size:0.88rem;">${escapeHtml(rec.supermarket || 'Supermercado')}</div>
+              <div style="font-size:0.75rem; color:var(--text-muted);">
+                ${escapeHtml(rec.receiptDate || '')} · ${rec.itemCount || rec.items?.length || 0} productos
+              </div>
+            </div>
+            <div style="display:flex; align-items:center; gap:8px;">
+              <strong>${formatCLP(rec.totalClp)}</strong>
+              <button type="button" class="btn btn-secondary btn-sm" data-open-receipt="${rec.id}">Ver</button>
+            </div>
+          </div>
+        `
+              )
+              .join('')
+      }
+    </section>
   `;
 
   document.getElementById('hist-new-month-btn')?.addEventListener('click', () => actions.openNewMonth());
+  document.getElementById('hist-scan-receipt-btn')?.addEventListener('click', () => actions.openReceiptScanner());
+  container.querySelectorAll('[data-open-receipt]').forEach((btn) => {
+    btn.addEventListener('click', () => actions.openReceiptDetail(btn.dataset.openReceipt));
+  });
 
   container.querySelectorAll('[data-open-month]').forEach((btn) => {
     btn.addEventListener('click', () => actions.selectMonth(btn.dataset.openMonth, { goToInicio: true }));

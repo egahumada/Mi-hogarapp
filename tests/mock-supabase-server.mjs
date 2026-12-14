@@ -28,6 +28,9 @@ export function startMockSupabaseServer({ emailConfigured = false } = {}) {
     catalog_products: [],
     product_prices: [],
     price_history: [],
+    pantry_items: [],
+    receipts: [],
+    receipt_items: [],
   };
 
   const wsClients = new Set();
@@ -385,7 +388,7 @@ export function startMockSupabaseServer({ emailConfigured = false } = {}) {
               ...oldRow,
               ...item,
               id: oldRow.id, // PostgREST on_conflict preserves existing PK id
-              version: table === 'products' ? (oldRow.version || 1) + 1 : oldRow.version,
+              version: table === 'products' || table === 'pantry_items' ? (oldRow.version || 1) + 1 : oldRow.version,
               updated_at: now,
             };
             db[table][idx] = updated;
@@ -407,7 +410,7 @@ export function startMockSupabaseServer({ emailConfigured = false } = {}) {
             const created = {
               ...item,
               id: item.id || crypto.randomUUID(),
-              version: table === 'products' ? 1 : undefined,
+              version: table === 'products' || table === 'pantry_items' ? 1 : undefined,
               created_by: item.created_by || user.id,
               created_at: item.created_at || now,
               updated_at: now,
@@ -448,7 +451,7 @@ export function startMockSupabaseServer({ emailConfigured = false } = {}) {
           const oldRow = { ...row };
           Object.assign(row, body, {
             updated_at: new Date().toISOString(),
-            version: table === 'products' ? (row.version || 1) + 1 : row.version,
+            version: table === 'products' || table === 'pantry_items' ? (row.version || 1) + 1 : row.version,
           });
           updatedRows.push({ ...row });
           broadcastRealtime(table, 'UPDATE', row, oldRow);
@@ -492,9 +495,14 @@ export function startMockSupabaseServer({ emailConfigured = false } = {}) {
                 'budgets',
                 'products',
                 'monthly_history',
+                'pantry_items',
+                'receipts',
+                'receipt_items',
               ]) {
                 db[childTable] = db[childTable].filter((r) => r.household_id !== row.id);
               }
+            } else if (table === 'receipts') {
+              db.receipt_items = db.receipt_items.filter((ri) => ri.receipt_id !== row.id);
             }
             broadcastRealtime(table, 'DELETE', null, row);
           }

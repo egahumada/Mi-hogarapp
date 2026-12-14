@@ -1,6 +1,7 @@
 import {
   mapRemoteHistoryToLocal,
   mapRemoteListAndBudgetToMonth,
+  mapRemotePantryItemToLocal,
   mapRemoteProductToLocal,
 } from './supabase-cloud-store.js';
 import { createMonthRecord, generateId } from './types.js';
@@ -409,6 +410,66 @@ export class SyncEngine {
       if (saved) {
         await this.repository.adapter.saveProduct(saved);
       }
+      return;
+    }
+
+    if (op.entityType === 'pantry') {
+      if (op.action === 'delete') {
+        await this.cloudStore.deletePantryItem(op.entityId);
+        return;
+      }
+
+      if (op.baseUpdatedAt) {
+        const remote = await this.cloudStore.fetchPantryItemById(op.entityId);
+        if (remote && remote.updatedAt && remote.updatedAt > op.baseUpdatedAt) {
+          const localTime = new Date(op.payload.updatedAt || 0).getTime();
+          const remoteTime = new Date(remote.updatedAt || 0).getTime();
+          if (remoteTime >= localTime) {
+            await this.repository.adapter.savePantryItem(remote);
+            const conflict = {
+              id: generateId(),
+              entityId: op.entityId,
+              productName: remote.name,
+              winner: 'remote',
+              message: `"${remote.name}" en Despensa fue actualizado por otro integrante; se conservó la versión más reciente.`,
+              resolvedAt: new Date().toISOString(),
+            };
+            this.conflicts.push(conflict);
+            this.onConflict?.(conflict);
+            this.onRemoteUpdate?.({ table: 'pantry_items', eventType: 'CONFLICT_RESOLVED' });
+            return;
+          }
+        }
+      }
+
+      const saved = await this.cloudStore.upsertPantryItem(hhId, op.payload);
+      if (saved) {
+        await this.repository.adapter.savePantryItem(saved);
+      }
+      return;
+    }
+
+    if (op.entityType === 'receipt') {
+      if (op.action === 'delete') {
+        await this.cloudStore.deleteReceipt(op.entityId);
+        return;
+      }
+
+      let receiptPayload = { ...op.payload };
+      if (receiptPayload.monthId) {
+        const resolvedMonthId = this._resolveMonthId(receiptPayload.monthId);
+        const parentMonth = await this.repository.adapter.getMonthById(resolvedMonthId);
+        if (parentMonth) {
+          const canonicalMonthId = await this._ensureAndRemapMonth(hhId, parentMonth);
+          receiptPayload = { ...receiptPayload, monthId: canonicalMonthId };
+        } else {
+          receiptPayload = { ...receiptPayload, monthId: resolvedMonthId };
+        }
+      }
+      const saved = await this.cloudStore.upsertReceipt(hhId, receiptPayload);
+      if (saved) {
+        await this.repository.adapter.saveReceipt(saved);
+      }
     }
   }
 
@@ -468,6 +529,12 @@ export class SyncEngine {
           if (op.entityType === 'product') {
             if (op.action === 'delete') await this.repository.adapter.deleteProduct(op.entityId);
             else await this.repository.adapter.saveProduct(op.payload);
+          } else if (op.entityType === 'pantry') {
+            if (op.action === 'delete') await this.repository.adapter.deletePantryItem(op.entityId);
+            else await this.repository.adapter.savePantryItem(op.payload);
+          } else if (op.entityType === 'receipt') {
+            if (op.action === 'delete') await this.repository.adapter.deleteReceipt(op.entityId);
+            else await this.repository.adapter.saveReceipt(op.payload);
           } else if (op.entityType === 'shopping_list' || op.entityType === 'budget') {
             await this.repository.adapter.saveMonth(op.payload);
           } else if (op.entityType === 'monthly_history') {
@@ -541,6 +608,22 @@ export class SyncEngine {
     } else if (table === 'monthly_history') {
       if (eventType !== 'DELETE') {
         await this.repository.adapter.saveSnapshot(mapRemoteHistoryToLocal(record));
+      }
+    } else if (table === 'pantry_items') {
+      if (eventType === 'DELETE') {
+        await this.repository.adapter.deletePantryItem(record.id);
+      } else {
+        await this.repository.adapter.savePantryItem(mapRemotePantryItemToLocal(record));
+      }
+    } else if (table === 'receipts' || table === 'receipt_items') {
+      const targetReceiptId = table === 'receipt_items' ? record.receipt_id : record.id;
+      if (table === 'receipts' && eventType === 'DELETE') {
+        await this.repository.adapter.deleteReceipt(record.id);
+      } else if (targetReceiptId) {
+        const fullReceipt = await this.cloudStore.fetchReceiptById(targetReceiptId);
+        if (fullReceipt) {
+          await this.repository.adapter.saveReceipt(fullReceipt);
+        }
       }
     }
 

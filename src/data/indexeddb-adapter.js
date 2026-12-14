@@ -2,7 +2,7 @@ import { StorageAdapter } from './storage-adapter.js';
 import { compareMonthKeysDesc } from '../domain/dates.js';
 
 const DB_NAME = 'mi_hogar_db';
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 
 const STORES = {
   MONTHS: 'months',
@@ -11,6 +11,8 @@ const STORES = {
   SETTINGS: 'settings',
   SYNC_QUEUE: 'sync_queue',
   SYNC_META: 'sync_meta',
+  PANTRY: 'pantry',
+  RECEIPTS: 'receipts',
 };
 
 function requestToPromise(request) {
@@ -110,6 +112,19 @@ export class IndexedDBAdapter extends StorageAdapter {
 
         if (!db.objectStoreNames.contains(STORES.SYNC_META)) {
           db.createObjectStore(STORES.SYNC_META, { keyPath: 'key' });
+        }
+
+        if (!db.objectStoreNames.contains(STORES.PANTRY)) {
+          const pantryStore = db.createObjectStore(STORES.PANTRY, { keyPath: 'id' });
+          pantryStore.createIndex('by_householdId', 'householdId', { unique: false });
+          pantryStore.createIndex('by_category', 'category', { unique: false });
+          pantryStore.createIndex('by_expirationDate', 'expirationDate', { unique: false });
+        }
+
+        if (!db.objectStoreNames.contains(STORES.RECEIPTS)) {
+          const receiptStore = db.createObjectStore(STORES.RECEIPTS, { keyPath: 'id' });
+          receiptStore.createIndex('by_householdId', 'householdId', { unique: false });
+          receiptStore.createIndex('by_receiptDate', 'receiptDate', { unique: false });
         }
       };
 
@@ -242,6 +257,72 @@ export class IndexedDBAdapter extends StorageAdapter {
     return snapshot;
   }
 
+  // ---- Pantry (Despensa inteligente) ----
+  async getPantryItems(householdId = null) {
+    const { store } = await this._store(STORES.PANTRY, 'readonly');
+    const items = await requestToPromise(store.getAll());
+    return items
+      .filter((p) => matchesScope(p, householdId))
+      .sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), 'es'));
+  }
+
+  async getAllPantryItemsRaw() {
+    const { store } = await this._store(STORES.PANTRY, 'readonly');
+    return requestToPromise(store.getAll());
+  }
+
+  async getPantryItemById(id) {
+    if (!id) return null;
+    const { store } = await this._store(STORES.PANTRY, 'readonly');
+    return (await requestToPromise(store.get(id))) || null;
+  }
+
+  async savePantryItem(item) {
+    const { tx, store } = await this._store(STORES.PANTRY, 'readwrite');
+    store.put(item);
+    await transactionDone(tx);
+    return item;
+  }
+
+  async deletePantryItem(id) {
+    const { tx, store } = await this._store(STORES.PANTRY, 'readwrite');
+    store.delete(id);
+    await transactionDone(tx);
+  }
+
+  // ---- Receipts (Boletas escaneadas) ----
+  async getReceipts(householdId = null) {
+    const { store } = await this._store(STORES.RECEIPTS, 'readonly');
+    const items = await requestToPromise(store.getAll());
+    return items
+      .filter((r) => matchesScope(r, householdId))
+      .sort((a, b) => String(b.receiptDate || b.createdAt).localeCompare(String(a.receiptDate || a.createdAt)));
+  }
+
+  async getAllReceiptsRaw() {
+    const { store } = await this._store(STORES.RECEIPTS, 'readonly');
+    return requestToPromise(store.getAll());
+  }
+
+  async getReceiptById(id) {
+    if (!id) return null;
+    const { store } = await this._store(STORES.RECEIPTS, 'readonly');
+    return (await requestToPromise(store.get(id))) || null;
+  }
+
+  async saveReceipt(receipt) {
+    const { tx, store } = await this._store(STORES.RECEIPTS, 'readwrite');
+    store.put(receipt);
+    await transactionDone(tx);
+    return receipt;
+  }
+
+  async deleteReceipt(id) {
+    const { tx, store } = await this._store(STORES.RECEIPTS, 'readwrite');
+    store.delete(id);
+    await transactionDone(tx);
+  }
+
   async getSettings() {
     const { store } = await this._store(STORES.SETTINGS, 'readonly');
     return (await requestToPromise(store.get('app_settings'))) || null;
@@ -257,10 +338,17 @@ export class IndexedDBAdapter extends StorageAdapter {
   /**
    * Reemplaza el caché local de un hogar específico sin tocar datos locales ('local') ni otros hogares.
    */
-  async replaceHouseholdCache(householdId, { months = [], products = [], snapshots = [] }) {
+  async replaceHouseholdCache(
+    householdId,
+    { months = [], products = [], snapshots = [], pantryItems = null, receipts = null }
+  ) {
     if (!householdId) return;
     const db = await this.init();
-    const tx = db.transaction([STORES.MONTHS, STORES.PRODUCTS, STORES.SNAPSHOTS], 'readwrite');
+    const storeNames = [STORES.MONTHS, STORES.PRODUCTS, STORES.SNAPSHOTS];
+    if (Array.isArray(pantryItems)) storeNames.push(STORES.PANTRY);
+    if (Array.isArray(receipts)) storeNames.push(STORES.RECEIPTS);
+
+    const tx = db.transaction(storeNames, 'readwrite');
 
     const monthStore = tx.objectStore(STORES.MONTHS);
     const productStore = tx.objectStore(STORES.PRODUCTS);
@@ -285,6 +373,24 @@ export class IndexedDBAdapter extends StorageAdapter {
     for (const m of months) monthStore.put({ ...m, householdId });
     for (const p of products) productStore.put({ ...p, householdId });
     for (const s of snapshots) snapStore.put({ ...s, householdId });
+
+    if (Array.isArray(pantryItems)) {
+      const pantryStore = tx.objectStore(STORES.PANTRY);
+      const allPan = await requestToPromise(pantryStore.getAll());
+      for (const item of allPan) {
+        if (item.householdId === householdId) pantryStore.delete(item.id);
+      }
+      for (const item of pantryItems) pantryStore.put({ ...item, householdId });
+    }
+
+    if (Array.isArray(receipts)) {
+      const receiptStore = tx.objectStore(STORES.RECEIPTS);
+      const allRec = await requestToPromise(receiptStore.getAll());
+      for (const rec of allRec) {
+        if (rec.householdId === householdId) receiptStore.delete(rec.id);
+      }
+      for (const rec of receipts) receiptStore.put({ ...rec, householdId });
+    }
 
     await transactionDone(tx);
   }
@@ -448,18 +554,22 @@ export class IndexedDBAdapter extends StorageAdapter {
   }
 
   async exportAll() {
-    const [months, products, snapshots, settings] = await Promise.all([
+    const [months, products, snapshots, pantry, receipts, settings] = await Promise.all([
       this.getAllMonthsRaw(),
       this.getAllProductsRaw(),
       this.getAllSnapshotsRaw(),
+      this.getAllPantryItemsRaw(),
+      this.getAllReceiptsRaw(),
       this.getSettings(),
     ]);
     return {
-      schemaVersion: 2,
+      schemaVersion: 3,
       exportedAt: new Date().toISOString(),
       months,
       products,
       snapshots,
+      pantry,
+      receipts,
       settings,
     };
   }
@@ -467,23 +577,29 @@ export class IndexedDBAdapter extends StorageAdapter {
   async importAll(payload) {
     const db = await this.init();
     const tx = db.transaction(
-      [STORES.MONTHS, STORES.PRODUCTS, STORES.SNAPSHOTS, STORES.SETTINGS],
+      [STORES.MONTHS, STORES.PRODUCTS, STORES.SNAPSHOTS, STORES.PANTRY, STORES.RECEIPTS, STORES.SETTINGS],
       'readwrite'
     );
 
     const monthStore = tx.objectStore(STORES.MONTHS);
     const productStore = tx.objectStore(STORES.PRODUCTS);
     const snapStore = tx.objectStore(STORES.SNAPSHOTS);
+    const pantryStore = tx.objectStore(STORES.PANTRY);
+    const receiptStore = tx.objectStore(STORES.RECEIPTS);
     const settingsStore = tx.objectStore(STORES.SETTINGS);
 
     monthStore.clear();
     productStore.clear();
     snapStore.clear();
+    pantryStore.clear();
+    receiptStore.clear();
     settingsStore.clear();
 
     for (const m of payload.months || []) monthStore.put(m);
     for (const p of payload.products || []) productStore.put(p);
     for (const s of payload.snapshots || []) snapStore.put(s);
+    for (const pan of payload.pantry || []) pantryStore.put(pan);
+    for (const rec of payload.receipts || []) receiptStore.put(rec);
     if (payload.settings) {
       settingsStore.put({ ...payload.settings, key: 'app_settings' });
     }
@@ -498,6 +614,8 @@ export class IndexedDBAdapter extends StorageAdapter {
         STORES.MONTHS,
         STORES.PRODUCTS,
         STORES.SNAPSHOTS,
+        STORES.PANTRY,
+        STORES.RECEIPTS,
         STORES.SETTINGS,
         STORES.SYNC_QUEUE,
         STORES.SYNC_META,
@@ -507,6 +625,8 @@ export class IndexedDBAdapter extends StorageAdapter {
     tx.objectStore(STORES.MONTHS).clear();
     tx.objectStore(STORES.PRODUCTS).clear();
     tx.objectStore(STORES.SNAPSHOTS).clear();
+    tx.objectStore(STORES.PANTRY).clear();
+    tx.objectStore(STORES.RECEIPTS).clear();
     tx.objectStore(STORES.SETTINGS).clear();
     tx.objectStore(STORES.SYNC_QUEUE).clear();
     tx.objectStore(STORES.SYNC_META).clear();

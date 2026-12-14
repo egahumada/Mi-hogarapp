@@ -1,14 +1,14 @@
-import { createEmptyCategoryBudgets } from '../domain/constants.js';
+import {
+  PANTRY_CATEGORY_MAP,
+  normalizeCategoryBudgets,
+  normalizeShoppingCategory,
+} from '../domain/constants.js';
 import { parseQuantity, sanitizeCLP } from '../domain/currency.js';
 import { compareMonthKeysDesc } from '../domain/dates.js';
-import { generateId } from './types.js';
+import { generateId, normalizeSnapshotCategories } from './types.js';
 
 export function mapRemoteListAndBudgetToMonth(listRow, budgetRow) {
-  const baseBudgets = createEmptyCategoryBudgets();
-  const rawCats = budgetRow?.category_budgets || {};
-  for (const k of Object.keys(baseBudgets)) {
-    baseBudgets[k] = sanitizeCLP(rawCats[k] ?? 0);
-  }
+  const baseBudgets = normalizeCategoryBudgets(budgetRow?.category_budgets || {});
 
   return {
     id: listRow.id,
@@ -33,7 +33,7 @@ export function mapRemoteProductToLocal(row) {
     householdId: row.household_id,
     monthId: row.shopping_list_id,
     name: row.name,
-    category: row.category,
+    category: normalizeShoppingCategory(row.category),
     quantity: parseQuantity(row.quantity),
     unit: row.unit || 'un',
     estimatedPrice: sanitizeCLP(row.estimated_price),
@@ -69,38 +69,125 @@ export function mapRemoteHistoryToLocal(row) {
     itemCount: Number(row.item_count) || 0,
     purchasedCount: Number(row.purchased_count) || 0,
     pendingCount: Number(row.pending_count) || 0,
-    categories: Array.isArray(row.categories) ? row.categories : [],
+    categories: normalizeSnapshotCategories(row.categories),
     userId: row.created_by || null,
     savedAt: row.saved_at || row.updated_at,
   };
 }
 
+export function mapRemotePantryItemToLocal(row) {
+  return {
+    id: row.id,
+    householdId: row.household_id,
+    name: row.name,
+    category: PANTRY_CATEGORY_MAP[row.category] ? row.category : 'despensa',
+    brand: row.brand || '',
+    quantity: Math.max(0, Math.round(Number(row.quantity) || 0)),
+    unit: row.unit || 'un',
+    minStock: Math.max(0, Math.round(Number(row.min_stock ?? 1))),
+    expirationDate: row.expiration_date || null,
+    notes: row.notes || '',
+    version: Number(row.version) || 1,
+    userId: row.created_by || null,
+    updatedBy: row.updated_by || null,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+export function mapRemoteReceiptToLocal(row, itemsRows = []) {
+  return {
+    id: row.id,
+    householdId: row.household_id,
+    monthId: row.shopping_list_id || null,
+    supermarket: row.supermarket || 'Otro supermercado',
+    supermarketCode: row.supermarket_code || 'other',
+    receiptDate: row.receipt_date || (row.created_at ? row.created_at.slice(0, 10) : ''),
+    totalClp: sanitizeCLP(row.total_clp),
+    itemCount: Number(row.item_count) || itemsRows.length,
+    items: (itemsRows || []).map((it) => ({
+      id: it.id,
+      name: it.name,
+      category: normalizeShoppingCategory(it.category),
+      quantity: Math.max(1, parseQuantity(it.quantity ?? 1)),
+      unit: it.unit || 'un',
+      priceClp: sanitizeCLP(it.price_clp),
+      matchedProductId: it.matched_product_id || null,
+    })),
+    ocrEngine: row.ocr_engine || 'manual',
+    rawText: row.raw_text || '',
+    appliedToShopping: Boolean(row.applied_to_shopping),
+    appliedToPantry: Boolean(row.applied_to_pantry),
+    notes: row.notes || '',
+    userId: row.created_by || null,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function isMissingTableError(err) {
+  const msg = String(err?.message || '').toLowerCase();
+  return (
+    err?.status === 404 ||
+    err?.code === '42P01' ||
+    err?.code === 'PGRST205' ||
+    msg.includes('could not find the table') ||
+    msg.includes('does not exist')
+  );
+}
+
 /**
- * Cliente de tablas compartidas en Supabase (shopping_lists, budgets, products, monthly_history).
+ * Cliente de tablas compartidas en Supabase (shopping_lists, budgets, products, monthly_history, pantry_items, receipts).
  */
 export class SupabaseCloudStore {
   constructor(client) {
     this.client = client;
   }
 
+  async _safeOptionalRest(path) {
+    try {
+      return await this.client.rest(path);
+    } catch (err) {
+      if (isMissingTableError(err)) return null;
+      throw err;
+    }
+  }
+
   async fetchHouseholdData(householdId) {
     const q = encodeURIComponent(householdId);
-    const [lists, budgets, products, history] = await Promise.all([
-      this.client.rest(`/shopping_lists?household_id=eq.${q}&select=*&order=month_key.desc`),
-      this.client.rest(`/budgets?household_id=eq.${q}&select=*`),
-      this.client.rest(`/products?household_id=eq.${q}&select=*&order=created_at.desc`),
-      this.client.rest(`/monthly_history?household_id=eq.${q}&select=*&order=month_key.desc`),
-    ]);
+    const [lists, budgets, products, history, pantryRows, receiptRows, receiptItemRows] =
+      await Promise.all([
+        this.client.rest(`/shopping_lists?household_id=eq.${q}&select=*&order=month_key.desc`),
+        this.client.rest(`/budgets?household_id=eq.${q}&select=*`),
+        this.client.rest(`/products?household_id=eq.${q}&select=*&order=created_at.desc`),
+        this.client.rest(`/monthly_history?household_id=eq.${q}&select=*&order=month_key.desc`),
+        this._safeOptionalRest(`/pantry_items?household_id=eq.${q}&select=*&order=name.asc`),
+        this._safeOptionalRest(`/receipts?household_id=eq.${q}&select=*&order=receipt_date.desc`),
+        this._safeOptionalRest(`/receipt_items?household_id=eq.${q}&select=*`),
+      ]);
 
     const budgetByList = new Map((budgets || []).map((b) => [b.shopping_list_id, b]));
     const months = (lists || [])
       .map((l) => mapRemoteListAndBudgetToMonth(l, budgetByList.get(l.id)))
       .sort((a, b) => compareMonthKeysDesc(a.monthKey, b.monthKey));
 
+    const itemsByReceipt = new Map();
+    if (Array.isArray(receiptItemRows)) {
+      for (const it of receiptItemRows) {
+        const arr = itemsByReceipt.get(it.receipt_id) || [];
+        arr.push(it);
+        itemsByReceipt.set(it.receipt_id, arr);
+      }
+    }
+
     return {
       months,
       products: (products || []).map(mapRemoteProductToLocal),
       snapshots: (history || []).map(mapRemoteHistoryToLocal),
+      pantryItems: Array.isArray(pantryRows) ? pantryRows.map(mapRemotePantryItemToLocal) : null,
+      receipts: Array.isArray(receiptRows)
+        ? receiptRows.map((r) => mapRemoteReceiptToLocal(r, itemsByReceipt.get(r.id) || []))
+        : null,
     };
   }
 
@@ -305,5 +392,119 @@ export class SupabaseCloudStore {
     });
     const saved = Array.isArray(res) ? res[0] : res;
     return saved ? mapRemoteHistoryToLocal(saved) : null;
+  }
+
+  // ---- Pantry Items (Despensa compartida) ----
+  async fetchPantryItemById(itemId) {
+    const rows = await this._safeOptionalRest(
+      `/pantry_items?id=eq.${encodeURIComponent(itemId)}&select=*`
+    );
+    return rows?.[0] ? mapRemotePantryItemToLocal(rows[0]) : null;
+  }
+
+  async upsertPantryItem(householdId, item) {
+    const userId = this.client.getUser()?.id || null;
+    const row = {
+      id: item.id,
+      household_id: householdId,
+      name: item.name,
+      category: item.category || 'despensa',
+      brand: item.brand || '',
+      quantity: Math.max(0, Math.round(Number(item.quantity) || 0)),
+      unit: item.unit || 'un',
+      min_stock: Math.max(0, Math.round(Number(item.minStock ?? 1))),
+      expiration_date: item.expirationDate || null,
+      notes: item.notes || '',
+      created_by: item.userId || userId,
+      updated_by: userId,
+    };
+
+    const res = await this.client.rest('/pantry_items?on_conflict=id', {
+      method: 'POST',
+      headers: { Prefer: 'resolution=merge-duplicates,return=representation' },
+      body: row,
+    });
+    const saved = Array.isArray(res) ? res[0] : res;
+    return saved ? mapRemotePantryItemToLocal(saved) : null;
+  }
+
+  async deletePantryItem(itemId) {
+    await this.client.rest(`/pantry_items?id=eq.${encodeURIComponent(itemId)}`, {
+      method: 'DELETE',
+    });
+  }
+
+  // ---- Receipts (Boletas escaneadas) ----
+  async fetchReceiptById(receiptId) {
+    const rows = await this._safeOptionalRest(
+      `/receipts?id=eq.${encodeURIComponent(receiptId)}&select=*`
+    );
+    if (!rows?.[0]) return null;
+    const itemRows = await this._safeOptionalRest(
+      `/receipt_items?receipt_id=eq.${encodeURIComponent(receiptId)}&select=*`
+    );
+    return mapRemoteReceiptToLocal(rows[0], itemRows || []);
+  }
+
+  async upsertReceipt(householdId, receipt) {
+    const userId = this.client.getUser()?.id || null;
+    const items = Array.isArray(receipt.items) ? receipt.items : [];
+    const row = {
+      id: receipt.id,
+      household_id: householdId,
+      shopping_list_id: receipt.monthId || null,
+      supermarket: receipt.supermarket || 'Otro supermercado',
+      supermarket_code: receipt.supermarketCode || 'other',
+      receipt_date: receipt.receiptDate || new Date().toISOString().slice(0, 10),
+      total_clp: sanitizeCLP(receipt.totalClp),
+      item_count: items.length,
+      ocr_engine: receipt.ocrEngine || 'manual',
+      raw_text: receipt.rawText || '',
+      applied_to_shopping: Boolean(receipt.appliedToShopping),
+      applied_to_pantry: Boolean(receipt.appliedToPantry),
+      notes: receipt.notes || '',
+      created_by: receipt.userId || userId,
+    };
+
+    const res = await this.client.rest('/receipts?on_conflict=id', {
+      method: 'POST',
+      headers: { Prefer: 'resolution=merge-duplicates,return=representation' },
+      body: row,
+    });
+    const savedRow = Array.isArray(res) ? res[0] : res || row;
+
+    // Replace items cleanly for this receipt
+    await this.client.rest(`/receipt_items?receipt_id=eq.${encodeURIComponent(savedRow.id)}`, {
+      method: 'DELETE',
+    });
+
+    let savedItems = [];
+    if (items.length > 0) {
+      const itemPayload = items.map((it) => ({
+        id: it.id || generateId(),
+        receipt_id: savedRow.id,
+        household_id: householdId,
+        name: it.name,
+        category: normalizeShoppingCategory(it.category),
+        quantity: Math.max(1, parseQuantity(it.quantity ?? 1)),
+        unit: it.unit || 'un',
+        price_clp: sanitizeCLP(it.priceClp),
+        matched_product_id: it.matchedProductId || null,
+      }));
+      const inserted = await this.client.rest('/receipt_items?on_conflict=id', {
+        method: 'POST',
+        headers: { Prefer: 'resolution=merge-duplicates,return=representation' },
+        body: itemPayload,
+      });
+      savedItems = Array.isArray(inserted) ? inserted : itemPayload;
+    }
+
+    return mapRemoteReceiptToLocal(savedRow, savedItems);
+  }
+
+  async deleteReceipt(receiptId) {
+    await this.client.rest(`/receipts?id=eq.${encodeURIComponent(receiptId)}`, {
+      method: 'DELETE',
+    });
   }
 }

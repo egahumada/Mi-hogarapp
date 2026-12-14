@@ -1,4 +1,4 @@
-const CACHE_NAME = 'mi-hogar-v3.0.0';
+const CACHE_NAME = 'mi-hogar-v4.0.0';
 
 const APP_SHELL_ASSETS = [
   './',
@@ -16,12 +16,15 @@ const APP_SHELL_ASSETS = [
   './src/domain/currency.js',
   './src/domain/calculations.js',
   './src/domain/dates.js',
+  './src/domain/pantry.js',
   './src/comparator/normalization.js',
   './src/comparator/compare-engine.js',
   './src/comparator/comparator-service.js',
   './src/comparator/sources/open-prices-provider.js',
   './src/comparator/sources/supabase-catalog-provider.js',
   './src/comparator/sources/official-retail-adapter.js',
+  './src/receipts/receipt-parser.js',
+  './src/receipts/receipt-ocr.js',
   './src/data/types.js',
   './src/data/storage-adapter.js',
   './src/data/indexeddb-adapter.js',
@@ -40,8 +43,11 @@ const APP_SHELL_ASSETS = [
   './src/ui/auth-modals.js',
   './src/ui/household-modals.js',
   './src/ui/comparator-modals.js',
+  './src/ui/pantry-modals.js',
+  './src/ui/receipt-modals.js',
   './src/ui/views/inicio.js',
   './src/ui/views/compras.js',
+  './src/ui/views/despensa.js',
   './src/ui/views/comparador.js',
   './src/ui/views/presupuesto.js',
   './src/ui/views/historial.js',

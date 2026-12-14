@@ -3,10 +3,24 @@ import {
   createDefaultSettings,
   createHistorySnapshot,
   createMonthRecord,
+  createPantryItemRecord,
   createProductRecord,
+  createReceiptRecord,
+  normalizeSnapshotCategories,
 } from './types.js';
-import { MONTH_STATUS, PRODUCT_STATUS, createEmptyCategoryBudgets } from '../domain/constants.js';
+import {
+  MONTH_STATUS,
+  PRODUCT_STATUS,
+  createEmptyCategoryBudgets,
+  normalizeCategoryBudgets,
+  normalizeShoppingCategory,
+} from '../domain/constants.js';
 import { calculateMonthSummary, normalizeText } from '../domain/calculations.js';
+import {
+  findMatchingPantryItem,
+  inferPantryCategory,
+  mapPantryCategoryToShopping,
+} from '../domain/pantry.js';
 import { parseQuantity, sanitizeCLP } from '../domain/currency.js';
 import { getCurrentMonthKey, getPreviousMonthKey } from '../domain/dates.js';
 
@@ -100,11 +114,16 @@ export class MiHogarRepository {
       await this.adapter.saveSettings(settings);
     }
 
-    const [products, allProducts, snapshots] = await Promise.all([
+    const [products, allProducts, snapshots, pantryItems, receipts] = await Promise.all([
       this.adapter.getProductsByMonth(activeMonth.id),
       this.adapter.getAllProducts(this.householdId),
       this.adapter.getSnapshots(this.householdId),
+      this.adapter.getPantryItems(this.householdId),
+      this.adapter.getReceipts(this.householdId),
     ]);
+
+    // Migración segura de registros históricos que aún tengan categoría legacy 'ropa' -> 'feria_verduras'
+    await this._migrateLegacyCategoryRecords(months, allProducts, snapshots);
 
     return {
       settings,
@@ -113,7 +132,51 @@ export class MiHogarRepository {
       products,
       allProducts,
       snapshots,
+      pantryItems,
+      receipts,
     };
+  }
+
+  async _migrateLegacyCategoryRecords(months, allProducts, snapshots) {
+    for (let i = 0; i < months.length; i++) {
+      const m = months[i];
+      if (m?.categoryBudgets && Object.prototype.hasOwnProperty.call(m.categoryBudgets, 'ropa')) {
+        const migratedMonth = {
+          ...m,
+          categoryBudgets: normalizeCategoryBudgets(m.categoryBudgets),
+        };
+        months[i] = migratedMonth;
+        await this.adapter.saveMonth(migratedMonth);
+      }
+    }
+
+    for (let i = 0; i < allProducts.length; i++) {
+      const p = allProducts[i];
+      if (p && p.category === 'ropa') {
+        const migratedProd = {
+          ...p,
+          category: normalizeShoppingCategory(p.category),
+        };
+        allProducts[i] = migratedProd;
+        await this.adapter.saveProduct(migratedProd);
+      }
+    }
+
+    for (let i = 0; i < snapshots.length; i++) {
+      const s = snapshots[i];
+      if (
+        s &&
+        Array.isArray(s.categories) &&
+        s.categories.some((c) => c?.id === 'ropa' || c?.label === 'Ropa')
+      ) {
+        const migratedSnap = {
+          ...s,
+          categories: normalizeSnapshotCategories(s.categories),
+        };
+        snapshots[i] = migratedSnap;
+        await this.adapter.saveSnapshot(migratedSnap);
+      }
+    }
   }
 
   async setActiveMonth(monthId) {
@@ -566,5 +629,222 @@ export class MiHogarRepository {
   async resetAllData() {
     await this.adapter.clearAll();
     return this.bootstrap(this.householdId);
+  }
+
+  // ---- Despensa inteligente ----
+  async getPantryItems() {
+    return this.adapter.getPantryItems(this.householdId);
+  }
+
+  async addPantryItem(input) {
+    const item = createPantryItemRecord({
+      ...input,
+      householdId: input.householdId ?? this.householdId,
+    });
+    await this.adapter.savePantryItem(item);
+    await this._emitMutation({
+      entityType: 'pantry',
+      action: 'upsert',
+      entityId: item.id,
+      payload: item,
+    });
+    return item;
+  }
+
+  async updatePantryItem(itemId, patch) {
+    const existing = await this.adapter.getPantryItemById(itemId);
+    if (!existing) throw new Error('Producto de despensa no encontrado.');
+
+    const updated = createPantryItemRecord({
+      ...existing,
+      ...patch,
+      id: existing.id,
+      householdId: existing.householdId ?? this.householdId,
+      createdAt: existing.createdAt,
+      version: existing.version || 1,
+      updatedAt: new Date().toISOString(),
+    });
+    await this.adapter.savePantryItem(updated);
+    await this._emitMutation({
+      entityType: 'pantry',
+      action: 'upsert',
+      entityId: updated.id,
+      payload: updated,
+      baseUpdatedAt: existing.updatedAt,
+      baseVersion: existing.version || 1,
+    });
+    return updated;
+  }
+
+  async adjustPantryQuantity(itemId, delta) {
+    const existing = await this.adapter.getPantryItemById(itemId);
+    if (!existing) throw new Error('Producto de despensa no encontrado.');
+    const nextQty = Math.max(0, Math.round((Number(existing.quantity) || 0) + Number(delta || 0)));
+    return this.updatePantryItem(itemId, { quantity: nextQty });
+  }
+
+  async deletePantryItem(itemId) {
+    const existing = await this.adapter.getPantryItemById(itemId);
+    await this.adapter.deletePantryItem(itemId);
+    if (existing) {
+      await this._emitMutation({
+        entityType: 'pantry',
+        action: 'delete',
+        entityId: itemId,
+        payload: { id: itemId },
+        baseUpdatedAt: existing.updatedAt,
+      });
+    }
+  }
+
+  async deleteExhaustedPantryItems() {
+    const items = await this.getPantryItems();
+    const exhausted = items.filter((it) => (Number(it.quantity) || 0) <= 0);
+    for (const item of exhausted) {
+      await this.deletePantryItem(item.id);
+    }
+    return exhausted.length;
+  }
+
+  async addOrRestockPantryFromPurchase({
+    name,
+    category = null,
+    quantity = 1,
+    unit = 'un',
+    brand = '',
+    expirationDate = null,
+  }) {
+    const qtyToAdd = Math.max(1, parseQuantity(quantity));
+    const current = await this.getPantryItems();
+    const match = findMatchingPantryItem(current, { name, brand });
+    if (match) {
+      const nextQty = Math.max(0, Math.round((Number(match.quantity) || 0) + qtyToAdd));
+      const updated = await this.updatePantryItem(match.id, {
+        quantity: nextQty,
+        ...(expirationDate ? { expirationDate } : {}),
+      });
+      return { action: 'restocked', item: updated };
+    }
+
+    const pantryCategory = inferPantryCategory(name, category);
+    const created = await this.addPantryItem({
+      name,
+      category: pantryCategory,
+      brand,
+      quantity: qtyToAdd,
+      unit: unit || 'un',
+      minStock: 1,
+      expirationDate,
+    });
+    return { action: 'created', item: created };
+  }
+
+  async addPantryItemToShoppingList(itemId, monthId) {
+    const pantryItem = await this.adapter.getPantryItemById(itemId);
+    if (!pantryItem) throw new Error('Producto de despensa no encontrado.');
+    if (!monthId) throw new Error('No hay una lista mensual activa.');
+
+    const monthProducts = await this.adapter.getProductsByMonth(monthId);
+    const targetNorm = normalizeText(pantryItem.name);
+    const alreadyPending = monthProducts.find(
+      (p) => p.status === PRODUCT_STATUS.PENDING && normalizeText(p.name) === targetNorm
+    );
+    if (alreadyPending) {
+      return { alreadyExists: true, product: alreadyPending };
+    }
+
+    const suggestedQty = Math.max(1, Number(pantryItem.minStock) || 1);
+    const created = await this.addProduct({
+      monthId,
+      name: pantryItem.name,
+      category: mapPantryCategoryToShopping(pantryItem.category),
+      quantity: suggestedQty,
+      unit: pantryItem.unit || 'un',
+      estimatedPrice: 0,
+      notes: pantryItem.brand ? `Desde Despensa · ${pantryItem.brand}` : 'Reposición desde Despensa',
+    });
+    return { alreadyExists: false, product: created };
+  }
+
+  // ---- Boletas escaneadas ----
+  async getReceipts() {
+    return this.adapter.getReceipts(this.householdId);
+  }
+
+  async saveReceiptAndApply(
+    receiptInput,
+    { monthId = null, applyToShopping = true, applyToPantry = false } = {}
+  ) {
+    const rawItems = Array.isArray(receiptInput?.items) ? receiptInput.items : [];
+    const processedItems = rawItems.map((it) => ({ ...it }));
+
+    if (applyToShopping && monthId) {
+      const monthProducts = await this.adapter.getProductsByMonth(monthId);
+      for (const item of processedItems) {
+        const targetNorm = normalizeText(item.name);
+        const matched = monthProducts.find(
+          (p) =>
+            normalizeText(p.name) === targetNorm ||
+            (targetNorm.length >= 4 && normalizeText(p.name).includes(targetNorm)) ||
+            (normalizeText(p.name).length >= 4 && targetNorm.includes(normalizeText(p.name)))
+        );
+
+        if (matched && matched.status === PRODUCT_STATUS.PENDING) {
+          const updatedProd = await this.markProductPurchased(matched.id, sanitizeCLP(item.priceClp));
+          item.matchedProductId = updatedProd.id;
+        } else if (matched && matched.status === PRODUCT_STATUS.PURCHASED) {
+          const updatedProd = await this.updateProduct(matched.id, {
+            actualPrice: sanitizeCLP(item.priceClp),
+          });
+          item.matchedProductId = updatedProd.id;
+        } else {
+          const createdProd = await this.addProduct({
+            monthId,
+            name: item.name,
+            category: normalizeShoppingCategory(item.category),
+            quantity: Math.max(1, parseQuantity(item.quantity ?? 1)),
+            unit: item.unit || 'un',
+            estimatedPrice: sanitizeCLP(item.priceClp),
+            actualPrice: sanitizeCLP(item.priceClp),
+            status: PRODUCT_STATUS.PURCHASED,
+            notes: `Boleta ${receiptInput.supermarket || 'Supermercado'}`,
+          });
+          monthProducts.push(createdProd);
+          item.matchedProductId = createdProd.id;
+        }
+      }
+    }
+
+    let pantryUpdatedCount = 0;
+    if (applyToPantry) {
+      for (const item of processedItems) {
+        await this.addOrRestockPantryFromPurchase({
+          name: item.name,
+          category: item.category,
+          quantity: item.quantity ?? 1,
+          unit: item.unit || 'un',
+        });
+        pantryUpdatedCount += 1;
+      }
+    }
+
+    const receipt = createReceiptRecord({
+      ...receiptInput,
+      householdId: receiptInput.householdId ?? this.householdId,
+      monthId: applyToShopping ? monthId : receiptInput.monthId || null,
+      items: processedItems,
+      appliedToShopping: Boolean(applyToShopping && monthId),
+      appliedToPantry: Boolean(applyToPantry),
+    });
+
+    await this.adapter.saveReceipt(receipt);
+    await this._emitMutation({
+      entityType: 'receipt',
+      action: 'upsert',
+      entityId: receipt.id,
+      payload: receipt,
+    });
+
+    return { receipt, pantryUpdatedCount };
   }
 }

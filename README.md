@@ -8,7 +8,7 @@ Aplicación web progresiva (PWA) móvil-primaria para organizar las compras del 
 ## Funcionalidades implementadas
 
 ### Etapa 1 (Modo local y base de la app)
-- **Inicio**: dinero disponible, presupuesto mensual, gastos reales, saldo proyectado y resumen por las 5 categorías (`Despensa`, `Carnes`, `Aseo del hogar`, `Ropa`, `Cuidado personal`).
+- **Inicio**: dinero disponible, presupuesto mensual, gastos reales, saldo proyectado y resumen por las 5 categorías (`Despensa`, `Carnes`, `Aseo del hogar`, `Feria y Verduras`, `Cuidado personal`).
 - **Compras**: crear, editar, eliminar, buscar y filtrar productos con cantidad entera, unidad, precio estimado y precio real al comprar sin duplicación de gastos.
 - **Presupuesto**: presupuesto mensual total y topes por categoría en CLP.
 - **Historial**: registro mensual, cierre de cortes mensuales y copia de listas de meses anteriores.
@@ -32,6 +32,11 @@ Aplicación web progresiva (PWA) móvil-primaria para organizar las compras del 
   - **Open Prices (Open Food Facts)**: API pública autorizada (`prices.openfoodfacts.org/api/v1`) con precios reales en CLP asociados a locales Líder y Tottus en Chile, más metadatos por código de barras.
   - **Catálogo familiar verificado en Supabase** (`catalog_products`, `product_prices`, `price_history`): registro colaborativo dentro del hogar de precios reales observados en tienda o web oficial con historial temporal y RLS.
   - **Conector oficial/partner preparado (`supabase/functions/fetch-supermarket-prices`)**: plantilla segura del lado servidor marcada como `pending_authorized_source` mientras Líder y Tottus no dispongan de API pública de precios al consumidor (no se realiza scraping no autorizado ni se inventan precios).
+
+### Etapa 4 (Despensa inteligente, Escáner de boletas y Feria y Verduras)
+- **Sección Despensa**: inventario familiar sincronizado con 8 categorías (`Frutas y verduras`, `Carnes`, `Lácteos`, `Despensa`, `Congelados`, `Bebidas`, `Aseo`, `Otros`), control de cantidades (`−` / `+`), fechas de vencimiento con alertas tempranas, detección de productos agotados/poco stock, reposición directa a `Compras` y aviso de duplicados al comprar productos ya disponibles en casa.
+- **Escáner de boletas (`Escanear boleta`)**: captura desde cámara o imagen con OCR gratuito client-side (**Tesseract.js**) + preprocesamiento en canvas y parser para boletas chilenas (**Líder**, **Tottus** y otros supermercados). Incluye revisión y edición manual obligatoria antes de guardar, actualización de precios reales en el mes activo, historial de boletas y opción explícita de sumar al inventario de `Despensa`.
+- **Reemplazo de `Ropa` por `Feria y Verduras`**: integrado en Compras, Presupuestos, Historial, Estadísticas, Comparador y Escáner de boletas, con migración segura e idempotente de registros históricos sin pérdida de montos ni conteos.
 
 ## Arquitectura del proyecto
 
@@ -63,20 +68,23 @@ Aplicación web progresiva (PWA) móvil-primaria para organizar las compras del 
 │   │   └── repository.js            # MiHogarRepository
 │   └── ui/                     # Vistas Inicio, Compras, Comparador, Presupuesto, Historial, Ajustes y modales
 ├── supabase/
-│   ├── schema.sql              # Tablas Etapa 2, índices, triggers, RPCs, RLS y Realtime
-│   ├── comparator_schema.sql   # Tablas Etapa 3 (supermarkets, price_sources, catalog_products, product_prices, price_history) + RLS
-│   ├── rls_tests.sql           # Script SQL verificable para probar políticas RLS
+│   ├── schema.sql                             # Tablas Etapa 2, índices, triggers, RPCs, RLS y Realtime
+│   ├── comparator_schema.sql                  # Tablas Etapa 3 + RLS
+│   ├── stage4_pantry_receipts_categories.sql  # Tablas Etapa 4 (pantry_items, receipts, receipt_items) y migración segura ropa -> feria_verduras
+│   ├── rls_tests.sql                          # Script SQL verificable para probar políticas RLS
 │   └── functions/
-│       ├── send-invitation/          # Edge Function opcional para envío real de correos
-│       └── fetch-supermarket-prices/ # Edge Function plantilla para conectores oficiales/partner Líder/Tottus
+│       ├── send-invitation/                   # Edge Function opcional para envío real de correos
+│       └── fetch-supermarket-prices/          # Edge Function plantilla para conectores oficiales/partner Líder/Tottus
 └── tests/
-    ├── domain.test.mjs            # Pruebas unitarias Etapa 1
-    ├── stage2_phase*.test.mjs     # Pruebas unitarias y de integración Etapa 2
-    ├── stage3_comparator.test.mjs # Pruebas unitarias e integración Etapa 3 (Comparador + Open Prices + RLS)
-    ├── mock-supabase-server.mjs   # Servidor HTTP+WS de prueba con RLS simulado
-    ├── e2e.mjs                    # Pruebas E2E Etapa 1 (Chrome Android + WebKit iPhone)
-    ├── e2e_stage2.mjs             # Pruebas E2E Etapa 2 escenarios A-K
-    └── e2e_stage3.mjs             # Pruebas E2E Etapa 3 (Comparador + Compras)
+    ├── domain.test.mjs                 # Pruebas unitarias Etapa 1
+    ├── stage2_phase*.test.mjs          # Pruebas unitarias y de integración Etapa 2
+    ├── stage3_comparator.test.mjs      # Pruebas unitarias e integración Etapa 3 (Comparador + Open Prices + RLS)
+    ├── stage4_pantry_receipts.test.mjs # Pruebas unitarias e integración Etapa 4 (Despensa, Boletas y migración categoría)
+    ├── mock-supabase-server.mjs        # Servidor HTTP+WS de prueba con RLS simulado
+    ├── e2e.mjs                         # Pruebas E2E Etapa 1 (Chrome Android + WebKit iPhone)
+    ├── e2e_stage2.mjs                  # Pruebas E2E Etapa 2 escenarios A-K
+    ├── e2e_stage3.mjs                  # Pruebas E2E Etapa 3 (Comparador + Compras)
+    └── e2e_stage4.mjs                  # Pruebas E2E Etapa 4 (Despensa, Boletas, Realtime y Feria y Verduras)
 ```
 
 ## Configuración de Supabase (pasos manuales)
@@ -86,6 +94,7 @@ Aplicación web progresiva (PWA) móvil-primaria para organizar las compras del 
    - Abre **SQL Editor** en tu proyecto Supabase.
    - Copia y ejecuta el contenido completo de [`supabase/schema.sql`](supabase/schema.sql) (Etapa 2).
    - Copia y ejecuta el contenido completo de [`supabase/comparator_schema.sql`](supabase/comparator_schema.sql) (Etapa 3: catálogo compartido, historial de precios y RLS).
+   - Copia y ejecuta [`supabase/stage4_pantry_receipts_categories.sql`](supabase/stage4_pantry_receipts_categories.sql) (Etapa 4: `pantry_items`, `receipts`, `receipt_items`, RLS, Realtime y migración segura `ropa` → `feria_verduras`).
    - Opcionalmente ejecuta [`supabase/rls_tests.sql`](supabase/rls_tests.sql) (incluye `ROLLBACK`) para verificar las políticas RLS en PostgreSQL.
 3. **Configurar Supabase Auth**:
    - En **Authentication → URL Configuration**, agrega `https://egahumada.github.io/Mi-hogarapp/` en **Site URL** y **Redirect URLs** (para recuperación de contraseña y confirmación de correo).
@@ -120,4 +129,7 @@ node tests/e2e_stage2.mjs
 
 # Pruebas E2E Etapa 3 (Comparador Líder/Tottus e integración con Compras)
 node tests/e2e_stage3.mjs
+
+# Pruebas E2E Etapa 4 (Despensa, Escáner de boletas y Feria y Verduras)
+node tests/e2e_stage4.mjs
 ```

@@ -1,4 +1,4 @@
-import { CATEGORIES, PRODUCT_STATUS } from './constants.js';
+import { CATEGORIES, PRODUCT_STATUS, normalizeShoppingCategory } from './constants.js';
 import { sanitizeCLP } from './currency.js';
 
 /**
@@ -10,6 +10,8 @@ import { sanitizeCLP } from './currency.js';
 export function calculateMonthSummary(month, products = []) {
   const totalBudget = sanitizeCLP(month?.budget ?? 0);
   const categoryBudgets = month?.categoryBudgets || {};
+  const fallbackLegacyRopaBudget =
+    !categoryBudgets.feria_verduras && categoryBudgets.ropa ? sanitizeCLP(categoryBudgets.ropa) : 0;
 
   const seenIds = new Set();
   const byCategory = new Map(
@@ -17,7 +19,10 @@ export function calculateMonthSummary(month, products = []) {
       cat.id,
       {
         ...cat,
-        budget: sanitizeCLP(categoryBudgets[cat.id] ?? 0),
+        budget:
+          cat.id === 'feria_verduras'
+            ? sanitizeCLP(categoryBudgets[cat.id] ?? fallbackLegacyRopaBudget)
+            : sanitizeCLP(categoryBudgets[cat.id] ?? 0),
         spentReal: 0,
         pendingEstimated: 0,
         totalEstimated: 0,
@@ -43,7 +48,8 @@ export function calculateMonthSummary(month, products = []) {
     seenIds.add(product.id);
 
     const est = sanitizeCLP(product.estimatedPrice);
-    const catBucket = byCategory.get(product.category) || byCategory.get('despensa');
+    const normalizedCat = normalizeShoppingCategory(product.category);
+    const catBucket = byCategory.get(normalizedCat) || byCategory.get('despensa');
 
     catBucket.itemCount += 1;
     catBucket.totalEstimated += est;
@@ -138,7 +144,7 @@ export function filterProducts(products = [], { search = '', status = 'all', cat
 
   return products.filter((item) => {
     if (status !== 'all' && item.status !== status) return false;
-    if (category !== 'all' && item.category !== category) return false;
+    if (category !== 'all' && normalizeShoppingCategory(item.category) !== category) return false;
     if (query) {
       const hay = normalizeText(`${item.name} ${item.notes ?? ''}`);
       if (!hay.includes(query)) return false;

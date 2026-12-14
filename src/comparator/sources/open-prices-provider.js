@@ -23,8 +23,18 @@ function mapOffCategoryToMiHogar(tags = []) {
   if (joined.includes('hygiene') || joined.includes('cosmetic') || joined.includes('personal')) {
     return 'cuidado_personal';
   }
-  if (joined.includes('cloth') || joined.includes('apparel')) {
-    return 'ropa';
+  if (
+    joined.includes('fruit') ||
+    joined.includes('vegetable') ||
+    joined.includes('produce') ||
+    joined.includes('potato') ||
+    joined.includes('tomato') ||
+    joined.includes('onion') ||
+    joined.includes('lettuce') ||
+    joined.includes('verdura') ||
+    joined.includes('fruta')
+  ) {
+    return 'feria_verduras';
   }
   return 'despensa';
 }

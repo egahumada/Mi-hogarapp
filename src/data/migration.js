@@ -48,17 +48,22 @@ export async function detectLocalMigrationCandidate(adapter, householdId) {
     return { hasData: false, alreadyMigrated: false, counts: { months: 0, products: 0, snapshots: 0 } };
   }
 
-  const [localMonths, localProducts, localSnapshots, meta] = await Promise.all([
-    adapter.getMonths(null),
-    adapter.getAllProducts(null),
-    adapter.getSnapshots(null),
-    adapter.getSyncMeta(migrationMetaKey(householdId)),
-  ]);
+  const [localMonths, localProducts, localSnapshots, localPantry, localReceipts, meta] =
+    await Promise.all([
+      adapter.getMonths(null),
+      adapter.getAllProducts(null),
+      adapter.getSnapshots(null),
+      adapter.getPantryItems(null),
+      adapter.getReceipts(null),
+      adapter.getSyncMeta(migrationMetaKey(householdId)),
+    ]);
 
   const hasBudget = localMonths.some((m) => sanitizeCLP(m.budget) > 0);
   const hasData =
     localProducts.length > 0 ||
     localSnapshots.length > 0 ||
+    localPantry.length > 0 ||
+    localReceipts.length > 0 ||
     hasBudget ||
     localMonths.length > 1;
 
@@ -70,6 +75,8 @@ export async function detectLocalMigrationCandidate(adapter, householdId) {
       months: localMonths.length,
       products: localProducts.length,
       snapshots: localSnapshots.length,
+      pantry: localPantry.length,
+      receipts: localReceipts.length,
     },
   };
 }
@@ -84,13 +91,21 @@ export async function migrateLocalDataToHousehold({ adapter, cloudStore, househo
     throw new Error('Selecciona o crea un hogar antes de migrar tus datos locales.');
   }
 
-  const [localMonths, localProducts, localSnapshots] = await Promise.all([
+  const [localMonths, localProducts, localSnapshots, localPantry, localReceipts] = await Promise.all([
     adapter.getMonths(null),
     adapter.getAllProducts(null),
     adapter.getSnapshots(null),
+    adapter.getPantryItems(null),
+    adapter.getReceipts(null),
   ]);
 
-  if (localMonths.length === 0 && localProducts.length === 0 && localSnapshots.length === 0) {
+  if (
+    localMonths.length === 0 &&
+    localProducts.length === 0 &&
+    localSnapshots.length === 0 &&
+    localPantry.length === 0 &&
+    localReceipts.length === 0
+  ) {
     throw new Error('No hay datos locales para migrar.');
   }
 
@@ -100,6 +115,8 @@ export async function migrateLocalDataToHousehold({ adapter, cloudStore, househo
     months: localMonths,
     products: localProducts,
     snapshots: localSnapshots,
+    pantry: localPantry,
+    receipts: localReceipts,
   });
 
   // Consultar estado remoto actual para evitar colisiones de month_key o productos duplicados
@@ -196,6 +213,25 @@ export async function migrateLocalDataToHousehold({ adapter, cloudStore, househo
       id: deterministicUuid(`${householdId}:snapshot:${ls.monthKey}`),
       householdId,
       monthId: targetMonthId,
+    });
+  }
+
+  // Migrar despensa e historial de boletas si existen localmente
+  for (const lpan of localPantry) {
+    await cloudStore.upsertPantryItem(householdId, {
+      ...lpan,
+      id: deterministicUuid(`${householdId}:pantry:${lpan.id}`),
+      householdId,
+    });
+  }
+
+  for (const lrec of localReceipts) {
+    const mappedMonthId = lrec.monthId ? localMonthToRemoteId.get(lrec.monthId) || null : null;
+    await cloudStore.upsertReceipt(householdId, {
+      ...lrec,
+      id: deterministicUuid(`${householdId}:receipt:${lrec.id}`),
+      householdId,
+      monthId: mappedMonthId,
     });
   }
 

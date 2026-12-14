@@ -16,6 +16,8 @@ import { SupabaseRealtimeClient } from './data/supabase-realtime.js';
 import { SyncEngine } from './data/sync-engine.js';
 import { calculateMonthSummary } from './domain/calculations.js';
 import { PRODUCT_STATUS } from './domain/constants.js';
+import { findMatchingPantryItem } from './domain/pantry.js';
+import { runFreeReceiptOcr } from './receipts/receipt-ocr.js';
 import { openAuthModal, openSupabaseConfigModal } from './ui/auth-modals.js';
 import { escapeHtml } from './ui/icons.js';
 import {
@@ -36,9 +38,15 @@ import {
   openPriceHistoryModal,
   openRecordPriceModal,
 } from './ui/comparator-modals.js';
+import { openPantryItemModal } from './ui/pantry-modals.js';
+import {
+  openReceiptDetailModal,
+  openScanReceiptModal,
+} from './ui/receipt-modals.js';
 import { renderAjustesView } from './ui/views/ajustes.js';
 import { renderComparadorView } from './ui/views/comparador.js';
 import { renderComprasView } from './ui/views/compras.js';
+import { renderDespensaView } from './ui/views/despensa.js';
 import { renderHistorialView } from './ui/views/historial.js';
 import { renderInicioView } from './ui/views/inicio.js';
 import { renderPresupuestoView } from './ui/views/presupuesto.js';
@@ -90,6 +98,8 @@ const state = {
   products: [],
   allProducts: [],
   snapshots: [],
+  pantryItems: [],
+  receipts: [],
   summary: null,
   supabaseConfig: initialSupabaseConfig,
   authUser: null,
@@ -121,6 +131,11 @@ const state = {
     warnings: [],
   },
   filters: {
+    search: '',
+    status: 'all',
+    category: 'all',
+  },
+  pantryFilters: {
     search: '',
     status: 'all',
     category: 'all',
@@ -213,6 +228,8 @@ async function hydrateFromStorage() {
   state.products = data.products;
   state.allProducts = data.allProducts;
   state.snapshots = data.snapshots;
+  state.pantryItems = data.pantryItems || [];
+  state.receipts = data.receipts || [];
   state.summary = calculateMonthSummary(state.activeMonth, state.products);
   applyTheme(state.settings?.theme || 'auto');
 }
@@ -331,6 +348,9 @@ function render({ keepFocusId = null } = {}) {
     case 'compras':
       renderComprasView(main, viewState, actions);
       break;
+    case 'despensa':
+      renderDespensaView(main, viewState, actions);
+      break;
     case 'comparador':
       renderComparadorView(main, viewState, actions);
       break;
@@ -384,6 +404,7 @@ const actions = {
   openAddProduct(defaultCategory = 'despensa') {
     openProductModal({
       defaultCategory,
+      pantryItems: state.pantryItems,
       onSave: async (payload) => {
         await repository.addProduct({
           ...payload,
@@ -404,6 +425,7 @@ const actions = {
 
     openProductModal({
       product,
+      pantryItems: state.pantryItems,
       onSave: async (payload) => {
         await repository.updateProduct(product.id, payload);
         await hydrateFromStorage();
@@ -418,13 +440,25 @@ const actions = {
     if (!product) return;
 
     if (product.status === PRODUCT_STATUS.PENDING) {
+      const pantryMatch = findMatchingPantryItem(state.pantryItems, { name: product.name });
       openPurchaseModal({
         product,
-        onConfirm: async (actualPrice) => {
+        pantryMatch,
+        onConfirm: async (actualPrice, { updatePantry = false } = {}) => {
           await repository.markProductPurchased(product.id, actualPrice);
+          if (updatePantry) {
+            await repository.addOrRestockPantryFromPurchase({
+              name: product.name,
+              category: product.category,
+              quantity: product.quantity,
+              unit: product.unit,
+            });
+          }
           await hydrateFromStorage();
           render();
-          notifySaveOutcome(`Comprado: ${product.name}`);
+          notifySaveOutcome(
+            updatePantry ? `Comprado y sumado a Despensa: ${product.name}` : `Comprado: ${product.name}`
+          );
         },
       });
     } else {
@@ -439,13 +473,23 @@ const actions = {
     const product = state.products.find((p) => p.id === productId);
     if (!product) return;
 
+    const pantryMatch = findMatchingPantryItem(state.pantryItems, { name: product.name });
     openPurchaseModal({
       product,
-      onConfirm: async (actualPrice) => {
+      pantryMatch,
+      onConfirm: async (actualPrice, { updatePantry = false } = {}) => {
         await repository.markProductPurchased(product.id, actualPrice);
+        if (updatePantry) {
+          await repository.addOrRestockPantryFromPurchase({
+            name: product.name,
+            category: product.category,
+            quantity: product.quantity,
+            unit: product.unit,
+          });
+        }
         await hydrateFromStorage();
         render();
-        notifySaveOutcome('Precio real actualizado');
+        notifySaveOutcome(updatePantry ? 'Precio real y Despensa actualizados' : 'Precio real actualizado');
       },
     });
   },
@@ -1038,6 +1082,123 @@ const actions = {
     const p = state.products.find((x) => x.id === productId);
     if (!p) return;
     actions.openRecordPrice({ name: p.name, category: p.category });
+  },
+
+  // ---- Despensa inteligente ----
+  setPantryFilters(patch, opts = {}) {
+    state.pantryFilters = { ...state.pantryFilters, ...patch };
+    render(opts);
+  },
+
+  openAddPantryItem(defaultCategory = 'despensa') {
+    openPantryItemModal({
+      defaultCategory,
+      onSave: async (payload) => {
+        await repository.addPantryItem(payload);
+        await hydrateFromStorage();
+        render();
+        notifySaveOutcome('Producto agregado a Despensa');
+      },
+    });
+  },
+
+  openEditPantryItem(itemId) {
+    const item = state.pantryItems.find((i) => i.id === itemId);
+    if (!item) return;
+
+    openPantryItemModal({
+      item,
+      onSave: async (payload) => {
+        await repository.updatePantryItem(item.id, payload);
+        await hydrateFromStorage();
+        render();
+        notifySaveOutcome('Despensa actualizada');
+      },
+    });
+  },
+
+  async adjustPantryQuantity(itemId, delta) {
+    try {
+      await repository.adjustPantryQuantity(itemId, delta);
+      await hydrateFromStorage();
+      render();
+    } catch (err) {
+      showToast(err.message || 'No se pudo actualizar la cantidad', { variant: 'error' });
+    }
+  },
+
+  deletePantryItem(itemId) {
+    const item = state.pantryItems.find((i) => i.id === itemId);
+    if (!item) return;
+
+    openConfirmModal({
+      title: 'Eliminar de Despensa',
+      message: `¿Quieres eliminar "${item.name}" de tu despensa?`,
+      confirmLabel: 'Eliminar',
+      danger: true,
+      onConfirm: async () => {
+        await repository.deletePantryItem(itemId);
+        await hydrateFromStorage();
+        render();
+        notifySaveOutcome('Producto eliminado de Despensa');
+      },
+    });
+  },
+
+  cleanExhaustedPantryItems() {
+    openConfirmModal({
+      title: 'Limpiar productos agotados',
+      message: 'Se eliminarán de la Despensa todos los productos con stock 0.',
+      confirmLabel: 'Limpiar agotados',
+      danger: true,
+      onConfirm: async () => {
+        const count = await repository.deleteExhaustedPantryItems();
+        await hydrateFromStorage();
+        render();
+        notifySaveOutcome(`Se eliminaron ${count} producto(s) agotado(s)`);
+      },
+    });
+  },
+
+  async addPantryToShopping(itemId) {
+    try {
+      const res = await repository.addPantryItemToShoppingList(itemId, state.activeMonth?.id);
+      await hydrateFromStorage();
+      render();
+      if (res.alreadyExists) {
+        showToast(`${res.product.name} ya está pendiente en Compras`);
+      } else {
+        notifySaveOutcome(`Agregado a ${state.activeMonth.label}: ${res.product.name}`);
+      }
+    } catch (err) {
+      showToast(err.message || 'No se pudo agregar a Compras', { variant: 'error' });
+    }
+  },
+
+  // ---- Escáner de boletas ----
+  openReceiptScanner() {
+    openScanReceiptModal({
+      activeMonthLabel: state.activeMonth?.label || 'Mes actual',
+      onRunOcr: (file, opts) => runFreeReceiptOcr(file, opts),
+      onConfirmSave: async ({ receiptInput, applyToShopping, applyToPantry }) => {
+        const res = await repository.saveReceiptAndApply(receiptInput, {
+          monthId: state.activeMonth?.id || null,
+          applyToShopping,
+          applyToPantry,
+        });
+        await hydrateFromStorage();
+        render();
+        notifySaveOutcome(
+          `Boleta guardada (${res.receipt.itemCount} productos)${applyToPantry ? ' · Despensa actualizada' : ''}`
+        );
+      },
+    });
+  },
+
+  openReceiptDetail(receiptId) {
+    const rec = state.receipts.find((r) => r.id === receiptId);
+    if (!rec) return;
+    openReceiptDetailModal(rec);
   },
 
   async openPriceHistory(catalogProductId, productName) {

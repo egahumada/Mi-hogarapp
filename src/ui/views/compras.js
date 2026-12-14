@@ -1,16 +1,17 @@
-import { CATEGORIES, PRODUCT_STATUS } from '../../domain/constants.js';
+import { CATEGORIES, PRODUCT_STATUS, normalizeShoppingCategory } from '../../domain/constants.js';
 import { filterProducts } from '../../domain/calculations.js';
 import { formatCLP, formatQuantity, sanitizeCLP } from '../../domain/currency.js';
+import { findMatchingPantryItem } from '../../domain/pantry.js';
 import { escapeHtml } from '../icons.js';
 
 export function renderComprasView(container, state, actions) {
-  const { activeMonth, products, summary, filters, months, authUser, activeHousehold } = state;
+  const { activeMonth, products, summary, filters, months, authUser, activeHousehold, pantryItems = [] } = state;
   const filtered = filterProducts(products, filters);
 
   // Group filtered products by canonical category order
   const groups = CATEGORIES.map((cat) => ({
     category: cat,
-    items: filtered.filter((p) => p.category === cat.id),
+    items: filtered.filter((p) => normalizeShoppingCategory(p.category) === cat.id),
   })).filter((g) => g.items.length > 0);
 
   const hasOtherMonth = months.length > 1;
@@ -23,6 +24,7 @@ export function renderComprasView(container, state, actions) {
       </div>
       <div style="display:flex; gap:6px; flex-wrap:wrap; justify-content:flex-end;">
         <button type="button" class="btn btn-primary btn-sm" id="compras-compare-btn">Comparar precios</button>
+        <button type="button" class="btn btn-secondary btn-sm" id="compras-scan-receipt-btn">Escanear boleta</button>
         ${
           hasOtherMonth
             ? `<button type="button" class="btn btn-secondary btn-sm" id="compras-copy-btn">Copiar mes</button>`
@@ -130,6 +132,10 @@ export function renderComprasView(container, state, actions) {
             .map((p) => {
               const isPurchased = p.status === PRODUCT_STATUS.PURCHASED;
               const est = sanitizeCLP(p.estimatedPrice);
+              const pantryMatch = !isPurchased
+                ? findMatchingPantryItem(pantryItems, { name: p.name })
+                : null;
+              const inPantryQty = pantryMatch && Number(pantryMatch.quantity) > 0 ? pantryMatch : null;
               const real =
                 p.actualPrice !== null && p.actualPrice !== undefined
                   ? sanitizeCLP(p.actualPrice)
@@ -161,6 +167,11 @@ export function renderComprasView(container, state, actions) {
                         isPurchased
                           ? `<span class="price-real">Real ${formatCLP(real)}</span> ${diffHtml}`
                           : `<span class="badge badge-warning">Pendiente</span>`
+                      }
+                      ${
+                        inPantryQty
+                          ? `<span class="badge badge-neutral" title="Disponible en Despensa">En despensa: ${escapeHtml(inPantryQty.quantity)} ${escapeHtml(inPantryQty.unit)}</span>`
+                          : ''
                       }
                     </div>
 
@@ -220,6 +231,7 @@ export function renderComprasView(container, state, actions) {
 
   document.getElementById('compras-empty-add')?.addEventListener('click', () => actions.openAddProduct());
   document.getElementById('compras-compare-btn')?.addEventListener('click', () => actions.compareFromShoppingList());
+  document.getElementById('compras-scan-receipt-btn')?.addEventListener('click', () => actions.openReceiptScanner());
   document.getElementById('compras-setup-hh-btn')?.addEventListener('click', () => actions.openHouseholdManager());
   document.getElementById('compras-copy-btn')?.addEventListener('click', () => actions.openCopyMonth());
   document.getElementById('compras-empty-copy')?.addEventListener('click', () => actions.openCopyMonth());

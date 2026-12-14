@@ -58,7 +58,15 @@ export class SupabaseRealtimeClient {
     ws.onopen = () => {
       this.reconnectAttempt = 0;
       const householdId = this.activeHouseholdId;
-      const tables = ['shopping_lists', 'budgets', 'products', 'monthly_history'];
+      const tables = [
+        'shopping_lists',
+        'budgets',
+        'products',
+        'monthly_history',
+        'pantry_items',
+        'receipts',
+        'receipt_items',
+      ];
       const topic = `realtime:household:${householdId}`;
 
       ws.send(

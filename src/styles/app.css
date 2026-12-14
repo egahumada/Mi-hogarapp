@@ -338,9 +338,9 @@ button {
   max-width: 640px;
   z-index: 30;
   display: grid;
-  grid-template-columns: repeat(6, 1fr);
+  grid-template-columns: repeat(7, 1fr);
   align-items: stretch;
-  padding: 6px 4px calc(6px + var(--safe-bottom));
+  padding: 6px 2px calc(6px + var(--safe-bottom));
   background: color-mix(in srgb, var(--surface) 94%, transparent);
   backdrop-filter: blur(16px);
   -webkit-backdrop-filter: blur(16px);
@@ -355,10 +355,11 @@ button {
   justify-content: center;
   gap: 2px;
   min-height: 50px;
-  padding: 4px 1px;
+  padding: 4px 0;
   border-radius: 10px;
   color: var(--text-muted);
-  font-size: 0.61rem;
+  font-size: clamp(0.54rem, 1.55vw, 0.66rem);
+  letter-spacing: -0.02em;
   font-weight: 600;
   white-space: nowrap;
   overflow: hidden;
@@ -1469,4 +1470,69 @@ button {
   font-size: 0.71rem;
   color: var(--text-muted);
   margin-top: 2px;
+}
+
+/* Despensa inteligente & Boletas */
+.pantry-card.is-out {
+  border-color: color-mix(in srgb, var(--danger) 40%, var(--border));
+}
+
+.pantry-brand {
+  font-size: 0.8rem;
+  color: var(--text-muted);
+  font-weight: 500;
+}
+
+.pantry-meta-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  margin-top: 6px;
+}
+
+.pantry-controls-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+}
+
+.pantry-stepper {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 2px;
+}
+
+.pantry-step-btn {
+  width: 30px;
+  height: 30px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 1rem;
+  font-weight: 700;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border);
+}
+
+.pantry-step-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.pantry-step-val {
+  min-width: 54px;
+  text-align: center;
+  font-size: 0.82rem;
+  font-weight: 750;
+  padding: 0 4px;
 }

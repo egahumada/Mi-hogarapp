@@ -1,9 +1,11 @@
-import { CATEGORY_MAP, PRODUCT_STATUS } from '../../domain/constants.js';
+import { CATEGORY_MAP, PRODUCT_STATUS, normalizeShoppingCategory } from '../../domain/constants.js';
 import { formatCLP, formatQuantity } from '../../domain/currency.js';
+import { summarizePantry } from '../../domain/pantry.js';
 import { escapeHtml, getCategoryIconSvg } from '../icons.js';
 
 export function renderInicioView(container, state, actions) {
-  const { activeMonth, products, summary, months, authUser, activeHousehold, migrationCandidate } = state;
+  const { activeMonth, products, summary, months, authUser, activeHousehold, migrationCandidate, pantryItems = [] } = state;
+  const pantrySummary = summarizePantry(pantryItems);
 
   const hasBudget = summary.totalBudget > 0;
   const pct = Math.min(100, Math.max(0, summary.progressPercent));
@@ -126,6 +128,22 @@ export function renderInicioView(container, state, actions) {
     </div>
 
     ${
+      pantrySummary.alertCount > 0
+        ? `
+      <div class="alert-banner is-warning">
+        <div style="flex:1;">
+          <strong>Avisos de Despensa</strong>
+          <div style="font-size:0.78rem; color:var(--text-muted); margin-top:2px;">
+            ${pantrySummary.expiringCount + pantrySummary.expiredCount} por vencer · ${pantrySummary.outOfStockCount + pantrySummary.lowStockCount} agotados o con poco stock
+          </div>
+        </div>
+        <button type="button" class="btn btn-secondary btn-sm" id="inicio-go-pantry-btn">Despensa</button>
+      </div>
+    `
+        : ''
+    }
+
+    ${
       products.length === 0
         ? `
       <div class="card empty-state">
@@ -214,7 +232,7 @@ export function renderInicioView(container, state, actions) {
         <div style="display:flex; flex-direction:column; gap:8px;">
           ${pendingItems
             .map((p) => {
-              const cat = CATEGORY_MAP[p.category];
+              const cat = CATEGORY_MAP[normalizeShoppingCategory(p.category)];
               return `
                 <div class="product-card" style="padding:10px 12px;">
                   <button type="button" class="check-btn" data-quick-buy="${p.id}" aria-label="Marcar ${escapeHtml(p.name)} como comprado">
@@ -246,6 +264,7 @@ export function renderInicioView(container, state, actions) {
   document.getElementById('inicio-migrate-btn')?.addEventListener('click', () => actions.migrateLocalData());
   document.getElementById('inicio-go-budget-btn')?.addEventListener('click', () => actions.navigate('presupuesto'));
   document.getElementById('inicio-go-compras-btn')?.addEventListener('click', () => actions.navigate('compras'));
+  document.getElementById('inicio-go-pantry-btn')?.addEventListener('click', () => actions.navigate('despensa'));
   document.getElementById('inicio-see-all-pending-btn')?.addEventListener('click', () => actions.navigate('compras'));
   document.getElementById('inicio-add-product-btn')?.addEventListener('click', () => actions.openAddProduct());
   document.getElementById('inicio-copy-prev-btn')?.addEventListener('click', () => actions.openCopyMonth());

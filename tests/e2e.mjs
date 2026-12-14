@@ -95,9 +95,9 @@ async function runCoreFunctionalFlow(page, deviceLabel) {
   await page.goto(page._testBaseUrl, { waitUntil: 'networkidle' });
   await page.waitForSelector('#hero-available');
 
-  // 1. Verify bottom navigation has all 6 tabs and no horizontal overflow
+  // 1. Verify bottom navigation has all 7 tabs and no horizontal overflow
   const navTabs = await page.locator('#bottom-nav .nav-item span').allTextContents();
-  assert.deepEqual(navTabs, ['Inicio', 'Compras', 'Comparador', 'Presupuesto', 'Historial', 'Ajustes']);
+  assert.deepEqual(navTabs, ['Inicio', 'Compras', 'Despensa', 'Comparador', 'Presupuesto', 'Historial', 'Ajustes']);
 
   const checkOverflow = async (tabName) => {
     const overflow = await page.evaluate(() => ({
@@ -292,7 +292,7 @@ async function main() {
       const sePage = await iphoneSeCtx.newPage();
       await sePage.goto(url, { waitUntil: 'networkidle' });
       await sePage.waitForSelector('#hero-available');
-      for (const tab of ['inicio', 'compras', 'comparador', 'presupuesto', 'historial', 'ajustes']) {
+      for (const tab of ['inicio', 'compras', 'despensa', 'comparador', 'presupuesto', 'historial', 'ajustes']) {
         await sePage.locator(`#bottom-nav .nav-item[data-tab="${tab}"]`).click();
         const ov = await sePage.evaluate(() => ({
           scrollW: document.documentElement.scrollWidth,
@@ -300,7 +300,7 @@ async function main() {
         }));
         assert.ok(ov.scrollW <= ov.innerW + 1, `iPhone SE overflow on ${tab}`);
       }
-      console.log('PASS [iPhone SE 375x667 (WebKit)]: All 6 views fit with zero horizontal overflow.');
+      console.log('PASS [iPhone SE 375x667 (WebKit)]: All 7 views fit with zero horizontal overflow.');
       await iphoneSeCtx.close();
     } finally {
       await webkitBrowser.close();
