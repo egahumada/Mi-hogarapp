@@ -130,6 +130,11 @@ test('Fase 2: Households, multi-household, roles, invitations, and RLS enforceme
       () => expSvc.acceptInvitation({ token: expInv.token }),
       /vencida/i
     );
+
+    // 8. Admin CAN delete household (hh2)
+    await adminSvc.deleteHousehold(hh2.id);
+    const remainingHouseholds = await adminSvc.listMyHouseholds();
+    assert.equal(remainingHouseholds.some((h) => h.id === hh2.id), false);
   } finally {
     await mock.stop();
   }

@@ -292,6 +292,20 @@ export function openHouseholdManagementModal({
 
       ${membersHtml}
       ${invitationsHtml}
+
+      ${
+        activeHousehold && isAdmin
+          ? `
+        <div class="card" style="background:var(--danger-soft); border-color:color-mix(in srgb, var(--danger) 30%, var(--border)); padding:12px; display:flex; align-items:center; justify-content:space-between; gap:10px;">
+          <div style="font-size:0.8rem;">
+            <strong style="color:var(--danger);">Eliminar hogar</strong>
+            <div style="color:var(--text-muted);">Borra este hogar compartido y sus listas en la nube.</div>
+          </div>
+          <button type="button" class="btn btn-danger btn-sm" id="hh-delete-btn">Eliminar</button>
+        </div>
+      `
+          : ''
+      }
     </div>
   `;
 
@@ -312,6 +326,11 @@ export function openHouseholdManagementModal({
       document.getElementById('hh-open-accept-btn')?.addEventListener('click', () => {
         closeModal();
         actions.openAcceptInvite();
+      });
+
+      document.getElementById('hh-delete-btn')?.addEventListener('click', () => {
+        closeModal();
+        actions.deleteActiveHousehold();
       });
 
       document.querySelectorAll('[data-quick-accept-token]').forEach((btn) => {

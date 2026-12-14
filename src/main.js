@@ -773,6 +773,44 @@ const actions = {
     }
   },
 
+  deleteActiveHousehold() {
+    const target = state.activeHousehold;
+    if (!target) return;
+
+    openConfirmModal({
+      title: 'Eliminar hogar familiar',
+      message: `¿Seguro que deseas eliminar "${target.name}"? Se borrarán las listas, productos, presupuestos e historial compartidos de este hogar. Tus datos locales previos se conservan.`,
+      confirmLabel: 'Eliminar hogar',
+      danger: true,
+      onConfirm: async () => {
+        try {
+          syncEngine.stop();
+          await householdService.deleteHousehold(target.id);
+          await repository.adapter.replaceHouseholdCache(target.id, {
+            months: [],
+            products: [],
+            snapshots: [],
+          });
+          const pendingOps = await repository.adapter.getSyncQueue(target.id);
+          for (const op of pendingOps) {
+            await repository.adapter.deleteSyncOp(op.opId);
+          }
+          if (typeof localStorage !== 'undefined') {
+            localStorage.removeItem(ACTIVE_HOUSEHOLD_KEY);
+          }
+          await loadHouseholdContext();
+          await activateHouseholdSync();
+          render();
+          showToast(`Hogar eliminado: ${target.name}`);
+        } catch (err) {
+          await activateHouseholdSync();
+          render();
+          showToast(err.message || 'No se pudo eliminar el hogar', { variant: 'error' });
+        }
+      },
+    });
+  },
+
   async createHouseholdInvitation({ invitedEmail, role }) {
     if (!state.activeHousehold) {
       throw new Error('Primero crea o selecciona un hogar.');
