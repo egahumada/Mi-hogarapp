@@ -338,9 +338,9 @@ button {
   max-width: 640px;
   z-index: 30;
   display: grid;
-  grid-template-columns: repeat(5, 1fr);
+  grid-template-columns: repeat(6, 1fr);
   align-items: stretch;
-  padding: 6px 6px calc(6px + var(--safe-bottom));
+  padding: 6px 4px calc(6px + var(--safe-bottom));
   background: color-mix(in srgb, var(--surface) 94%, transparent);
   backdrop-filter: blur(16px);
   -webkit-backdrop-filter: blur(16px);
@@ -353,13 +353,16 @@ button {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 3px;
-  min-height: 52px;
-  padding: 4px 2px;
-  border-radius: 12px;
+  gap: 2px;
+  min-height: 50px;
+  padding: 4px 1px;
+  border-radius: 10px;
   color: var(--text-muted);
-  font-size: 0.69rem;
+  font-size: 0.61rem;
   font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   transition: color 0.15s ease, background-color 0.15s ease;
 }
 
@@ -1401,4 +1404,69 @@ button {
 
 .switch input:checked + .switch-slider::before {
   transform: translateX(20px);
+}
+
+/* Price Comparator */
+.cmp-stores-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 10px;
+}
+
+@media (max-width: 360px) {
+  .cmp-stores-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.cmp-store-box {
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.cmp-store-box.is-winner {
+  border-color: var(--success);
+  background: color-mix(in srgb, var(--success) 7%, var(--surface));
+}
+
+.cmp-store-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.cmp-store-name {
+  font-size: 0.78rem;
+  font-weight: 750;
+}
+
+.cmp-store-price {
+  font-size: 1.15rem;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  margin-top: 2px;
+}
+
+.cmp-store-norm {
+  font-size: 0.74rem;
+  color: var(--text-muted);
+}
+
+.cmp-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 3px;
+}
+
+.cmp-meta-line {
+  font-size: 0.71rem;
+  color: var(--text-muted);
+  margin-top: 2px;
 }

@@ -21,7 +21,8 @@ export function renderComprasView(container, state, actions) {
         <h1 class="section-title" style="font-size:1.12rem;">Lista de ${escapeHtml(activeMonth.label)}</h1>
         <p class="section-subtitle">${summary.pendingCount} pendientes · ${summary.purchasedCount} comprados</p>
       </div>
-      <div style="display:flex; gap:6px;">
+      <div style="display:flex; gap:6px; flex-wrap:wrap; justify-content:flex-end;">
+        <button type="button" class="btn btn-primary btn-sm" id="compras-compare-btn">Comparar precios</button>
         ${
           hasOtherMonth
             ? `<button type="button" class="btn btn-secondary btn-sm" id="compras-copy-btn">Copiar mes</button>`
@@ -218,6 +219,7 @@ export function renderComprasView(container, state, actions) {
   });
 
   document.getElementById('compras-empty-add')?.addEventListener('click', () => actions.openAddProduct());
+  document.getElementById('compras-compare-btn')?.addEventListener('click', () => actions.compareFromShoppingList());
   document.getElementById('compras-setup-hh-btn')?.addEventListener('click', () => actions.openHouseholdManager());
   document.getElementById('compras-copy-btn')?.addEventListener('click', () => actions.openCopyMonth());
   document.getElementById('compras-empty-copy')?.addEventListener('click', () => actions.openCopyMonth());

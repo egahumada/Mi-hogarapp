@@ -1,4 +1,8 @@
 import { getSupabaseConfig, saveRuntimeSupabaseConfig } from './config.js';
+import { ComparatorService } from './comparator/comparator-service.js';
+import { OfficialRetailAdapter } from './comparator/sources/official-retail-adapter.js';
+import { OpenPricesProvider } from './comparator/sources/open-prices-provider.js';
+import { SupabaseCatalogProvider } from './comparator/sources/supabase-catalog-provider.js';
 import { HouseholdService } from './data/household-service.js';
 import {
   detectLocalMigrationCandidate,
@@ -28,7 +32,12 @@ import {
   openPurchaseModal,
 } from './ui/modals.js';
 import { showToast } from './ui/toast.js';
+import {
+  openPriceHistoryModal,
+  openRecordPriceModal,
+} from './ui/comparator-modals.js';
 import { renderAjustesView } from './ui/views/ajustes.js';
+import { renderComparadorView } from './ui/views/comparador.js';
 import { renderComprasView } from './ui/views/compras.js';
 import { renderHistorialView } from './ui/views/historial.js';
 import { renderInicioView } from './ui/views/inicio.js';
@@ -43,6 +52,14 @@ const supabase = new SupabaseClient({
 const householdService = new HouseholdService(supabase);
 const cloudStore = new SupabaseCloudStore(supabase);
 const realtimeClient = new SupabaseRealtimeClient(supabase);
+const openPricesProvider = new OpenPricesProvider();
+const catalogProvider = new SupabaseCatalogProvider(supabase);
+const officialRetailAdapter = new OfficialRetailAdapter(supabase);
+const comparatorService = new ComparatorService({
+  openPricesProvider,
+  catalogProvider,
+  officialAdapter: officialRetailAdapter,
+});
 const syncEngine = new SyncEngine({
   repository,
   cloudStore,
@@ -88,6 +105,21 @@ const state = {
   syncConflicts: [],
   migrationCandidate: null,
   isOnline: typeof navigator !== 'undefined' ? navigator.onLine !== false : true,
+  comparator: {
+    mode: 'search',
+    loading: false,
+    searchedOnce: false,
+    filters: {
+      query: '',
+      brand: '',
+      category: 'all',
+      formatLabel: '',
+      barcode: '',
+    },
+    searchResults: [],
+    listComparison: null,
+    warnings: [],
+  },
   filters: {
     search: '',
     status: 'all',
@@ -298,6 +330,9 @@ function render({ keepFocusId = null } = {}) {
       break;
     case 'compras':
       renderComprasView(main, viewState, actions);
+      break;
+    case 'comparador':
+      renderComparadorView(main, viewState, actions);
       break;
     case 'presupuesto':
       renderPresupuestoView(main, viewState, actions);
@@ -912,6 +947,106 @@ const actions = {
         }
       },
     });
+  },
+
+  setComparatorMode(mode) {
+    state.comparator.mode = mode === 'list' ? 'list' : 'search';
+    render();
+    if (state.comparator.mode === 'list' && !state.comparator.listComparison) {
+      actions.compareActiveShoppingList();
+    }
+  },
+
+  async searchComparator(filters) {
+    state.comparator.filters = { ...state.comparator.filters, ...filters };
+    state.comparator.loading = true;
+    state.comparator.warnings = [];
+    render();
+
+    try {
+      const res = await comparatorService.searchProducts({
+        householdId: state.activeHousehold?.id || null,
+        ...state.comparator.filters,
+      });
+      state.comparator.searchResults = res.results;
+      state.comparator.warnings = res.warnings || [];
+      state.comparator.searchedOnce = true;
+    } catch (err) {
+      state.comparator.warnings = [err.message || 'No se pudieron consultar las fuentes de precios.'];
+    } finally {
+      state.comparator.loading = false;
+      render();
+    }
+  },
+
+  async compareActiveShoppingList() {
+    state.comparator.loading = true;
+    state.comparator.warnings = [];
+    render();
+
+    try {
+      const res = await comparatorService.compareShoppingList({
+        householdId: state.activeHousehold?.id || null,
+        products: state.products || [],
+      });
+      state.comparator.listComparison = res;
+      state.comparator.warnings = res.warnings || [];
+    } catch (err) {
+      state.comparator.warnings = [err.message || 'No se pudo comparar la lista de compras.'];
+    } finally {
+      state.comparator.loading = false;
+      render();
+    }
+  },
+
+  compareFromShoppingList() {
+    state.tab = 'comparador';
+    state.comparator.mode = 'list';
+    render();
+    window.scrollTo({ top: 0, behavior: 'instant' });
+    actions.compareActiveShoppingList();
+  },
+
+  openRecordPrice(initialProduct = null) {
+    if (!state.authUser || !state.activeHousehold) {
+      showToast('Inicia sesión y selecciona un hogar para guardar precios reales', { variant: 'error' });
+      return;
+    }
+
+    openRecordPriceModal({
+      initialProduct,
+      onLookupBarcode: async (code) => {
+        const res = await openPricesProvider.lookupBarcode(code);
+        return res.productMeta;
+      },
+      onSave: async (payload) => {
+        await comparatorService.recordRealPrice({
+          householdId: state.activeHousehold.id,
+          ...payload,
+        });
+        showToast('Precio real guardado en el catálogo familiar');
+        if (state.comparator.mode === 'list') {
+          await actions.compareActiveShoppingList();
+        } else {
+          await actions.searchComparator(state.comparator.filters);
+        }
+      },
+    });
+  },
+
+  openRecordPriceForProduct(productId) {
+    const p = state.products.find((x) => x.id === productId);
+    if (!p) return;
+    actions.openRecordPrice({ name: p.name, category: p.category });
+  },
+
+  async openPriceHistory(catalogProductId, productName) {
+    try {
+      const history = await comparatorService.getPriceHistory(catalogProductId);
+      openPriceHistoryModal({ productName, history });
+    } catch (err) {
+      showToast(err.message || 'No se pudo cargar el historial', { variant: 'error' });
+    }
   },
 };
 

@@ -17,6 +17,17 @@ export function startMockSupabaseServer({ emailConfigured = false } = {}) {
     budgets: [],
     products: [],
     monthly_history: [],
+    supermarkets: [
+      { id: 'sm-lider-uuid', code: 'lider', name: 'Líder Chile', country: 'CL', website_url: 'https://www.lider.cl', is_active: true },
+      { id: 'sm-tottus-uuid', code: 'tottus', name: 'Tottus Chile', country: 'CL', website_url: 'https://www.tottus.cl', is_active: true },
+    ],
+    price_sources: [
+      { id: 'src-off-uuid', code: 'open_prices_off', name: 'Open Prices (Open Food Facts)', source_type: 'open_prices_api', is_authorized: true },
+      { id: 'src-hh-uuid', code: 'household_observed', name: 'Registro real del hogar', source_type: 'household_receipt', is_authorized: true },
+    ],
+    catalog_products: [],
+    product_prices: [],
+    price_history: [],
   };
 
   const wsClients = new Set();
@@ -313,6 +324,10 @@ export function startMockSupabaseServer({ emailConfigured = false } = {}) {
         let rows = applyQueryFilters(db[table], u.searchParams);
         if (table === 'households') {
           rows = rows.filter((h) => isMember(user.id, h.id) || h.created_by === user.id);
+        } else if (table === 'supermarkets' || table === 'price_sources') {
+          // Authenticated users can read global reference metadata
+        } else if (table === 'catalog_products' || table === 'product_prices' || table === 'price_history') {
+          rows = rows.filter((r) => r.household_id === null || isMember(user.id, r.household_id));
         } else if (table === 'household_members') {
           rows = rows.filter((m) => isMember(user.id, m.household_id));
         } else if (table === 'household_invitations') {
