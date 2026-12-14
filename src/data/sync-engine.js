@@ -216,7 +216,19 @@ export class SyncEngine {
       await this._setStatus('syncing');
       let flushed = 0;
 
-      for (const op of queue) {
+      const orderWeight = {
+        shopping_list: 1,
+        budget: 2,
+        product: 3,
+        monthly_history: 4,
+      };
+      const orderedQueue = [...queue].sort((a, b) => {
+        const wDiff = (orderWeight[a.entityType] || 9) - (orderWeight[b.entityType] || 9);
+        if (wDiff !== 0) return wDiff;
+        return String(a.createdAt).localeCompare(String(b.createdAt));
+      });
+
+      for (const op of orderedQueue) {
         try {
           await this._executeOpWithConflictCheck(op);
           await this.repository.adapter.deleteSyncOp(op.opId);
@@ -279,6 +291,18 @@ export class SyncEngine {
       if (op.action === 'delete') {
         await this.cloudStore.deleteProduct(op.entityId);
         return;
+      }
+
+      // Asegurar que la lista mensual padre exista en Supabase antes de guardar el producto
+      if (op.payload?.monthId) {
+        const parentMonth = await this.repository.adapter.getMonthById(op.payload.monthId);
+        if (parentMonth) {
+          try {
+            await this.cloudStore.upsertShoppingList(hhId, parentMonth);
+          } catch {
+            // Si ya existe con otro conflicto menor, continuamos con el upsert del producto
+          }
+        }
       }
 
       // Detección explícita de conflicto si editamos un producto existente

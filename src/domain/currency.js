@@ -32,16 +32,15 @@ export function formatNumberInputCLP(amount) {
 
 export function parseQuantity(value) {
   if (typeof value === 'number') {
-    return Number.isFinite(value) && value > 0 ? Math.round(value * 100) / 100 : 1;
+    return Number.isFinite(value) && value >= 1 ? Math.round(value) : 1;
   }
   const normalized = String(value ?? '').trim().replace(',', '.');
   const parsed = Number.parseFloat(normalized);
-  if (!Number.isFinite(parsed) || parsed <= 0) return 1;
-  return Math.round(parsed * 100) / 100;
+  if (!Number.isFinite(parsed) || parsed < 1) return 1;
+  return Math.round(parsed);
 }
 
 export function formatQuantity(quantity, unit = 'un') {
   const q = parseQuantity(quantity);
-  const displayQ = Number.isInteger(q) ? String(q) : String(q).replace('.', ',');
-  return `${displayQ} ${unit}`;
+  return `${q} ${unit}`;
 }

@@ -3,7 +3,7 @@ import { formatCLP, formatQuantity } from '../../domain/currency.js';
 import { escapeHtml, getCategoryIconSvg } from '../icons.js';
 
 export function renderInicioView(container, state, actions) {
-  const { activeMonth, products, summary, months, activeHousehold, migrationCandidate } = state;
+  const { activeMonth, products, summary, months, authUser, activeHousehold, migrationCandidate } = state;
 
   const hasBudget = summary.totalBudget > 0;
   const pct = Math.min(100, Math.max(0, summary.progressPercent));
@@ -67,6 +67,22 @@ export function renderInicioView(container, state, actions) {
         <span>Saldo proyectado: <strong>${formatCLP(summary.projectedBalance)}</strong></span>
       </div>
     </section>
+
+    ${
+      authUser && !activeHousehold
+        ? `
+      <div class="alert-banner is-warning">
+        <div style="flex:1;">
+          <strong>Falta seleccionar un hogar familiar</strong>
+          <div style="font-size:0.8rem; color:var(--text-muted); margin-top:2px;">
+            Crea un hogar o acepta una invitación para que tus productos y presupuesto se guarden en Supabase.
+          </div>
+        </div>
+        <button type="button" class="btn btn-primary btn-sm" id="inicio-setup-hh-btn">Configurar</button>
+      </div>
+    `
+        : ''
+    }
 
     ${
       activeHousehold && migrationCandidate?.hasData && !migrationCandidate?.alreadyMigrated
@@ -226,6 +242,7 @@ export function renderInicioView(container, state, actions) {
   `;
 
   document.getElementById('inicio-set-budget-btn')?.addEventListener('click', () => actions.navigate('presupuesto'));
+  document.getElementById('inicio-setup-hh-btn')?.addEventListener('click', () => actions.openHouseholdManager());
   document.getElementById('inicio-migrate-btn')?.addEventListener('click', () => actions.migrateLocalData());
   document.getElementById('inicio-go-budget-btn')?.addEventListener('click', () => actions.navigate('presupuesto'));
   document.getElementById('inicio-go-compras-btn')?.addEventListener('click', () => actions.navigate('compras'));

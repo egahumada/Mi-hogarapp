@@ -324,6 +324,16 @@ function render({ keepFocusId = null } = {}) {
   }
 }
 
+function notifySaveOutcome(okMessage) {
+  if (state.activeHousehold && state.syncStatus === 'error') {
+    showToast(`Guardado local; error en Supabase: ${state.syncError || 'revisa permisos/tablas'}`, {
+      variant: 'error',
+    });
+    return;
+  }
+  showToast(okMessage);
+}
+
 const actions = {
   navigate(tab) {
     state.tab = tab;
@@ -346,7 +356,9 @@ const actions = {
         });
         await hydrateFromStorage();
         render();
-        showToast('Producto guardado');
+        notifySaveOutcome(
+          state.activeHousehold ? 'Producto guardado en hogar' : 'Producto guardado'
+        );
       },
     });
   },
@@ -361,7 +373,7 @@ const actions = {
         await repository.updateProduct(product.id, payload);
         await hydrateFromStorage();
         render();
-        showToast('Producto actualizado');
+        notifySaveOutcome('Producto actualizado');
       },
     });
   },
@@ -377,14 +389,14 @@ const actions = {
           await repository.markProductPurchased(product.id, actualPrice);
           await hydrateFromStorage();
           render();
-          showToast(`Comprado: ${product.name}`);
+          notifySaveOutcome(`Comprado: ${product.name}`);
         },
       });
     } else {
       await repository.markProductPending(product.id);
       await hydrateFromStorage();
       render();
-      showToast(`${product.name} volvió a pendientes`);
+      notifySaveOutcome(`${product.name} volvió a pendientes`);
     }
   },
 
@@ -398,7 +410,7 @@ const actions = {
         await repository.markProductPurchased(product.id, actualPrice);
         await hydrateFromStorage();
         render();
-        showToast('Precio real actualizado');
+        notifySaveOutcome('Precio real actualizado');
       },
     });
   },
@@ -416,7 +428,7 @@ const actions = {
         await repository.deleteProduct(product.id);
         await hydrateFromStorage();
         render();
-        showToast('Producto eliminado');
+        notifySaveOutcome('Producto eliminado');
       },
     });
   },
@@ -428,7 +440,7 @@ const actions = {
     });
     await hydrateFromStorage();
     render();
-    showToast('Presupuesto actualizado');
+    notifySaveOutcome('Presupuesto actualizado');
   },
 
   openMonthSwitcher() {
@@ -611,11 +623,15 @@ const actions = {
         await loadHouseholdContext();
         await activateHouseholdSync();
         render();
-        showToast(`Sesión iniciada: ${user.email}`);
         if (state.pendingInviteToken) {
+          showToast(`Sesión iniciada: ${user.email}`);
           const tok = state.pendingInviteToken;
           state.pendingInviteToken = null;
           setTimeout(() => actions.openAcceptInvite(tok), 120);
+        } else if (!state.activeHousehold) {
+          showToast('Sesión iniciada. Crea o únete a un hogar para guardar en Supabase.');
+        } else {
+          showToast(`Sesión iniciada: ${user.email}`);
         }
       },
       onSignUp: async ({ email, password, displayName }) => {
@@ -625,11 +641,15 @@ const actions = {
           await loadHouseholdContext();
           await activateHouseholdSync();
           render();
-          showToast(`Cuenta creada: ${res.session.user.email}`);
           if (state.pendingInviteToken) {
+            showToast(`Cuenta creada: ${res.session.user.email}`);
             const tok = state.pendingInviteToken;
             state.pendingInviteToken = null;
             setTimeout(() => actions.openAcceptInvite(tok), 120);
+          } else if (!state.activeHousehold) {
+            showToast('Cuenta creada. Crea o únete a un hogar para guardar en Supabase.');
+          } else {
+            showToast(`Cuenta creada: ${res.session.user.email}`);
           }
         }
         return res;
@@ -671,22 +691,46 @@ const actions = {
     });
   },
 
-  openCreateHousehold() {
+  async openCreateHousehold() {
     if (!state.authUser) {
       actions.openAuth();
       return;
     }
+    const [localMonths, localProducts, localSnapshots] = await Promise.all([
+      repository.adapter.getMonths(null),
+      repository.adapter.getAllProducts(null),
+      repository.adapter.getSnapshots(null),
+    ]);
+    const localDataCounts = {
+      months: localMonths.length,
+      products: localProducts.length,
+      snapshots: localSnapshots.length,
+      hasBudget: localMonths.some((m) => (m.budget || 0) > 0),
+    };
+
     openCreateHouseholdModal({
       currentUser: state.authUser,
-      onCreate: async ({ name, displayName }) => {
+      localDataCounts,
+      onCreate: async ({ name, displayName, importLocal }) => {
         const created = await householdService.createHousehold({ name, displayName });
         if (typeof localStorage !== 'undefined' && created?.id) {
           localStorage.setItem(ACTIVE_HOUSEHOLD_KEY, created.id);
         }
         await loadHouseholdContext();
+        if (importLocal && state.activeHousehold) {
+          await migrateLocalDataToHousehold({
+            adapter: repository.adapter,
+            cloudStore,
+            householdId: state.activeHousehold.id,
+          });
+        }
         await activateHouseholdSync();
         render();
-        showToast(`Hogar creado: ${created.name}`);
+        showToast(
+          importLocal
+            ? `Hogar creado e historial/productos importados: ${created.name}`
+            : `Hogar creado: ${created.name}`
+        );
       },
     });
   },

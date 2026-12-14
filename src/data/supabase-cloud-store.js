@@ -1,5 +1,5 @@
 import { createEmptyCategoryBudgets } from '../domain/constants.js';
-import { sanitizeCLP } from '../domain/currency.js';
+import { parseQuantity, sanitizeCLP } from '../domain/currency.js';
 import { compareMonthKeysDesc } from '../domain/dates.js';
 import { generateId } from './types.js';
 
@@ -34,7 +34,7 @@ export function mapRemoteProductToLocal(row) {
     monthId: row.shopping_list_id,
     name: row.name,
     category: row.category,
-    quantity: Number(row.quantity) || 1,
+    quantity: parseQuantity(row.quantity),
     unit: row.unit || 'un',
     estimatedPrice: sanitizeCLP(row.estimated_price),
     actualPrice:
@@ -160,7 +160,7 @@ export class SupabaseCloudStore {
       shopping_list_id: product.monthId,
       name: product.name,
       category: product.category,
-      quantity: product.quantity,
+      quantity: parseQuantity(product.quantity),
       unit: product.unit,
       estimated_price: sanitizeCLP(product.estimatedPrice),
       actual_price:

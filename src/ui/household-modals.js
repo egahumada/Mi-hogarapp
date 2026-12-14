@@ -17,8 +17,12 @@ function getInviteStatusLabel(inv) {
   return { text: 'Pendiente', cls: 'badge-warning' };
 }
 
-export function openCreateHouseholdModal({ currentUser, onCreate }) {
+export function openCreateHouseholdModal({ currentUser, localDataCounts = null, onCreate }) {
   const defaultName = currentUser?.user_metadata?.display_name || '';
+  const hasLocalToImport =
+    localDataCounts &&
+    (localDataCounts.products > 0 || localDataCounts.snapshots > 0 || localDataCounts.hasBudget);
+
   const html = `
     <form id="create-household-form" class="form-stack">
       <div class="field">
@@ -29,6 +33,16 @@ export function openCreateHouseholdModal({ currentUser, onCreate }) {
         <label class="field-label" for="hh-display-name">Tu nombre en este hogar</label>
         <input id="hh-display-name" class="input" type="text" maxlength="60" placeholder="Ej: Enzo" value="${escapeHtml(defaultName)}" />
       </div>
+      ${
+        hasLocalToImport
+          ? `
+        <label class="card" style="background:var(--surface-alt); padding:10px 12px; display:flex; align-items:center; gap:10px; cursor:pointer; font-size:0.83rem;">
+          <input id="hh-import-local-cb" type="checkbox" checked />
+          <span>Importar mis datos locales (${localDataCounts.products} producto(s), ${localDataCounts.months} mes(es)) a este hogar en Supabase.</span>
+        </label>
+      `
+          : ''
+      }
       <div id="hh-create-err" class="alert-banner is-danger" style="display:none;"></div>
       <div class="modal-footer">
         <button type="button" class="btn btn-secondary" style="flex:1" id="hh-create-cancel">Cancelar</button>
@@ -48,6 +62,7 @@ export function openCreateHouseholdModal({ currentUser, onCreate }) {
           await onCreate({
             name: document.getElementById('hh-name-input').value,
             displayName: document.getElementById('hh-display-name').value,
+            importLocal: Boolean(document.getElementById('hh-import-local-cb')?.checked),
           });
           closeModal();
         } catch (err) {

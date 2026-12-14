@@ -137,11 +137,16 @@ async function runCoreFunctionalFlow(page, deviceLabel) {
   await page.click('#product-form button[type="submit"]');
   await page.waitForSelector('.product-card');
 
-  // Product 2: Posta negra 1.5 kg Est $15.000
+  // Product 2: Posta negra 2 kg Est $15.000 (also verify decimal input is blocked -> integer only)
   await page.click('#compras-fab-add');
   await page.fill('#prod-name', 'Posta negra');
   await page.selectOption('#prod-category', 'carnes');
-  await page.fill('#prod-qty', '1.5');
+  await page.click('#prod-qty');
+  await page.fill('#prod-qty', '');
+  await page.type('#prod-qty', '2.5');
+  const qtySanitized = await page.inputValue('#prod-qty');
+  assert.equal(qtySanitized, '25'.slice(0, 2)); // '.' blocked, integer digits only
+  await page.fill('#prod-qty', '2');
   await page.selectOption('#prod-unit', 'kg');
   await page.fill('#prod-est', '15000');
   await page.click('#product-form button[type="submit"]');

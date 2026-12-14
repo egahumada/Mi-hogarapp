@@ -81,8 +81,8 @@ export function openProductModal({ product = null, defaultCategory = 'despensa',
 
       <div class="form-row-2">
         <div class="field">
-          <label class="field-label" for="prod-qty">Cantidad</label>
-          <input id="prod-qty" class="input" type="number" step="0.01" min="0.01" inputmode="decimal" value="${escapeHtml(initialQty)}" required />
+          <label class="field-label" for="prod-qty">Cantidad (entero)</label>
+          <input id="prod-qty" class="input" type="number" step="1" min="1" inputmode="numeric" pattern="[0-9]*" value="${escapeHtml(parseQuantity(initialQty))}" required />
         </div>
         <div class="field">
           <label class="field-label" for="prod-unit">Unidad</label>
@@ -164,7 +164,18 @@ export function openProductModal({ product = null, defaultCategory = 'despensa',
       });
 
       estEl.addEventListener('input', updateHint);
-      qtyEl.addEventListener('input', updateHint);
+      qtyEl.addEventListener('keydown', (e) => {
+        if (e.key === '.' || e.key === ',' || e.key === 'e' || e.key === 'E' || e.key === '-' || e.key === '+') {
+          e.preventDefault();
+        }
+      });
+      qtyEl.addEventListener('input', () => {
+        const digitsOnly = qtyEl.value.replace(/[^\d]/g, '');
+        if (qtyEl.value !== digitsOnly) {
+          qtyEl.value = digitsOnly;
+        }
+        updateHint();
+      });
       updateHint();
 
       document.getElementById('prod-cancel-btn')?.addEventListener('click', closeModal);

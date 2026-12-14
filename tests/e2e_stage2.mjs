@@ -178,6 +178,9 @@ async function main() {
     await pageA.click('#settings-household-btn');
     await pageA.click('#hh-open-create-btn');
     await pageA.fill('#hh-name-input', 'Familia Perez');
+    if (await pageA.locator('#hh-import-local-cb').count()) {
+      await pageA.uncheck('#hh-import-local-cb');
+    }
     await pageA.click('#create-household-form button[type="submit"]');
     await pageA.waitForSelector('.toast');
 

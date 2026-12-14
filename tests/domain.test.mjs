@@ -95,7 +95,9 @@ test('CLP currency formatting and parsing', () => {
   assert.equal(sanitizeCLP('$12.500'), 12500);
   assert.equal(sanitizeCLP('1.250.990'), 1250990);
   assert.equal(sanitizeCLP(-500), 0);
-  assert.equal(parseQuantity('1,5'), 1.5);
+  assert.equal(parseQuantity('1,01'), 1);
+  assert.equal(parseQuantity('1,5'), 2);
+  assert.equal(parseQuantity('3'), 3);
   assert.equal(parseQuantity('0'), 1);
 });
 

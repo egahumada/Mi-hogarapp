@@ -4,7 +4,7 @@ import { formatCLP, formatQuantity, sanitizeCLP } from '../../domain/currency.js
 import { escapeHtml } from '../icons.js';
 
 export function renderComprasView(container, state, actions) {
-  const { activeMonth, products, summary, filters, months } = state;
+  const { activeMonth, products, summary, filters, months, authUser, activeHousehold } = state;
   const filtered = filterProducts(products, filters);
 
   // Group filtered products by canonical category order
@@ -30,6 +30,22 @@ export function renderComprasView(container, state, actions) {
         <button type="button" class="btn btn-secondary btn-sm" id="compras-new-month-btn">+ Mes</button>
       </div>
     </div>
+
+    ${
+      authUser && !activeHousehold
+        ? `
+      <div class="alert-banner is-warning">
+        <div style="flex:1;">
+          <strong>Guardando solo en este teléfono</strong>
+          <div style="font-size:0.78rem; color:var(--text-muted); margin-top:2px;">
+            Crea o únete a un hogar para registrar los productos en Supabase.
+          </div>
+        </div>
+        <button type="button" class="btn btn-primary btn-sm" id="compras-setup-hh-btn">Hogar</button>
+      </div>
+    `
+        : ''
+    }
 
     <div class="shopping-summary-strip">
       <div class="mini-stat">
@@ -202,6 +218,7 @@ export function renderComprasView(container, state, actions) {
   });
 
   document.getElementById('compras-empty-add')?.addEventListener('click', () => actions.openAddProduct());
+  document.getElementById('compras-setup-hh-btn')?.addEventListener('click', () => actions.openHouseholdManager());
   document.getElementById('compras-copy-btn')?.addEventListener('click', () => actions.openCopyMonth());
   document.getElementById('compras-empty-copy')?.addEventListener('click', () => actions.openCopyMonth());
   document.getElementById('compras-new-month-btn')?.addEventListener('click', () => actions.openNewMonth());
