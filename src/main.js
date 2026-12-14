@@ -1,7 +1,10 @@
+import { getSupabaseConfig, saveRuntimeSupabaseConfig } from './config.js';
 import { MiHogarRepository } from './data/repository.js';
 import { loadDemoData } from './data/seed.js';
+import { SupabaseClient } from './data/supabase-client.js';
 import { calculateMonthSummary } from './domain/calculations.js';
 import { PRODUCT_STATUS } from './domain/constants.js';
+import { openAuthModal, openSupabaseConfigModal } from './ui/auth-modals.js';
 import {
   openConfirmModal,
   openCopyMonthModal,
@@ -18,6 +21,11 @@ import { renderInicioView } from './ui/views/inicio.js';
 import { renderPresupuestoView } from './ui/views/presupuesto.js';
 
 const repository = new MiHogarRepository();
+const initialSupabaseConfig = getSupabaseConfig();
+const supabase = new SupabaseClient({
+  url: initialSupabaseConfig.SUPABASE_URL,
+  anonKey: initialSupabaseConfig.SUPABASE_ANON_KEY,
+});
 
 const state = {
   tab: 'inicio',
@@ -28,6 +36,8 @@ const state = {
   allProducts: [],
   snapshots: [],
   summary: null,
+  supabaseConfig: initialSupabaseConfig,
+  authUser: null,
   filters: {
     search: '',
     status: 'all',
@@ -69,6 +79,12 @@ function updateChrome() {
   if (subtitleEl && state.activeMonth) {
     subtitleEl.textContent =
       state.activeMonth.status === 'closed' ? 'Mes cerrado (solo lectura o reabrir)' : 'Control mensual';
+  }
+
+  const accBtn = document.getElementById('account-header-btn');
+  if (accBtn) {
+    accBtn.classList.toggle('is-signed-in', Boolean(state.authUser));
+    accBtn.title = state.authUser ? `Cuenta: ${state.authUser.email}` : 'Cuenta familiar';
   }
 
   document.querySelectorAll('#bottom-nav .nav-item').forEach((btn) => {
@@ -383,6 +399,59 @@ const actions = {
     }
     render();
   },
+
+  openSupabaseConfig() {
+    openSupabaseConfigModal({
+      currentConfig: state.supabaseConfig,
+      onSave: async (cfg) => {
+        const next = saveRuntimeSupabaseConfig(cfg);
+        state.supabaseConfig = next;
+        supabase.configure({
+          url: next.SUPABASE_URL,
+          anonKey: next.SUPABASE_ANON_KEY,
+        });
+        render();
+        showToast(next.isConfigured ? 'Conexión Supabase guardada' : 'Conexión Supabase limpiada');
+      },
+    });
+  },
+
+  openAuth(initialMode = 'login') {
+    if (!state.supabaseConfig?.isConfigured) {
+      actions.openSupabaseConfig();
+      return;
+    }
+
+    openAuthModal({
+      initialMode,
+      onSignIn: async ({ email, password }) => {
+        const { user } = await supabase.signInWithPassword({ email, password });
+        state.authUser = user;
+        render();
+        showToast(`Sesión iniciada: ${user.email}`);
+      },
+      onSignUp: async ({ email, password, displayName }) => {
+        const res = await supabase.signUp({ email, password, displayName });
+        if (res.session?.user) {
+          state.authUser = res.session.user;
+          render();
+          showToast(`Cuenta creada: ${res.session.user.email}`);
+        }
+        return res;
+      },
+      onRecover: async (email) => {
+        const redirectTo = window.location.origin + window.location.pathname;
+        await supabase.recoverPassword(email, redirectTo);
+      },
+    });
+  },
+
+  async signOut() {
+    await supabase.signOut();
+    state.authUser = null;
+    render();
+    showToast('Sesión cerrada (tus datos locales se conservan)');
+  },
 };
 
 function bindGlobalEvents() {
@@ -394,6 +463,14 @@ function bindGlobalEvents() {
 
   document.getElementById('month-switcher-btn')?.addEventListener('click', () => {
     actions.openMonthSwitcher();
+  });
+
+  document.getElementById('account-header-btn')?.addEventListener('click', () => {
+    if (state.authUser) {
+      actions.navigate('ajustes');
+    } else {
+      actions.openAuth();
+    }
   });
 
   window.addEventListener('beforeinstallprompt', (e) => {
@@ -422,6 +499,13 @@ async function registerServiceWorker() {
 
 async function boot() {
   bindGlobalEvents();
+  const restored = supabase.restoreSession();
+  state.authUser = restored?.user || null;
+
+  supabase.onAuthStateChange((_event, session) => {
+    state.authUser = session?.user || null;
+  });
+
   try {
     await hydrateFromStorage();
     render();

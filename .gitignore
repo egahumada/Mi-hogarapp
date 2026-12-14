@@ -14,5 +14,12 @@ npm-debug.log*
 tests/screenshots/
 test-results/
 playwright-report/
+
+# Secrets & local overrides (NUNCA subir claves privadas)
 .env
-.env.local
+.env.*
+!.env.example
+src/config.local.js
+*.pem
+*.key
+supabase/.temp/

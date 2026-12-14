@@ -2,16 +2,72 @@ import { APP_VERSION } from '../../domain/constants.js';
 import { escapeHtml } from '../icons.js';
 
 export function renderAjustesView(container, state, actions) {
-  const { settings, months, allProducts, snapshots, storageName, canInstallPwa, isStandalone } = state;
+  const {
+    settings,
+    months,
+    allProducts,
+    snapshots,
+    storageName,
+    canInstallPwa,
+    isStandalone,
+    supabaseConfig,
+    authUser,
+  } = state;
+
+  const isConfigured = Boolean(supabaseConfig?.isConfigured);
 
   container.innerHTML = `
     <div class="section-header">
       <div>
         <h1 class="section-title" style="font-size:1.12rem;">Ajustes</h1>
-        <p class="section-subtitle">Preferencias, respaldo de datos e instalación PWA</p>
+        <p class="section-subtitle">Cuenta familiar, respaldo e instalación PWA</p>
       </div>
       <span class="badge badge-neutral">v${escapeHtml(APP_VERSION)}</span>
     </div>
+
+    <section class="card form-stack">
+      <div class="section-header">
+        <div>
+          <h2 class="section-title">Cuenta y sincronización Supabase</h2>
+          <p class="section-subtitle">
+            ${
+              !isConfigured
+                ? 'Modo solo local (sin proyecto Supabase conectado)'
+                : authUser
+                ? `Conectado como ${escapeHtml(authUser.email)}`
+                : 'Supabase conectado · Inicia sesión para compartir en familia'
+            }
+          </p>
+        </div>
+        <span class="badge ${authUser ? 'badge-success' : isConfigured ? 'badge-warning' : 'badge-neutral'}">
+          ${authUser ? 'Sesión activa' : isConfigured ? 'Listo' : 'Local'}
+        </span>
+      </div>
+
+      ${
+        authUser
+          ? `
+        <div class="card" style="background:var(--surface-alt); padding:12px; font-size:0.82rem;">
+          <div><strong>Correo:</strong> ${escapeHtml(authUser.email)}</div>
+          <div style="color:var(--text-muted); margin-top:2px; word-break:break-all;"><strong>ID Auth:</strong> ${escapeHtml(authUser.id)}</div>
+        </div>
+        <div class="quick-actions-grid">
+          <button type="button" class="btn btn-secondary" id="settings-supabase-config-btn">Conexión</button>
+          <button type="button" class="btn btn-danger" id="settings-signout-btn">Cerrar sesión</button>
+        </div>
+      `
+          : `
+        <div class="quick-actions-grid">
+          <button type="button" class="btn btn-primary" id="settings-auth-btn" ${!isConfigured ? 'disabled style="opacity:0.55;"' : ''}>
+            Iniciar sesión
+          </button>
+          <button type="button" class="btn btn-secondary" id="settings-supabase-config-btn">
+            ${isConfigured ? 'Cambiar Supabase' : 'Conectar Supabase'}
+          </button>
+        </div>
+      `
+      }
+    </section>
 
     <section class="card">
       <div class="setting-row">
@@ -86,12 +142,24 @@ export function renderAjustesView(container, state, actions) {
     </section>
 
     <section class="card">
-      <h2 class="section-title">Preparado para Etapa 2 (Supabase)</h2>
+      <h2 class="section-title">Arquitectura Etapa 2 (Supabase)</h2>
       <p class="section-subtitle" style="margin-top:4px;">
-        La capa de persistencia usa un contrato desacoplado (<code>StorageAdapter</code>) con UUIDs y esquema relacional listo en <code>supabase/schema.sql</code> para migrar a la nube sin reescribir la app.
+        Autenticación y esquema PostgreSQL con RLS listos en <code>supabase/schema.sql</code>. Tus datos locales en IndexedDB se conservan siempre al cerrar sesión o sin conexión.
       </p>
     </section>
   `;
+
+  document.getElementById('settings-auth-btn')?.addEventListener('click', () => {
+    actions.openAuth();
+  });
+
+  document.getElementById('settings-supabase-config-btn')?.addEventListener('click', () => {
+    actions.openSupabaseConfig();
+  });
+
+  document.getElementById('settings-signout-btn')?.addEventListener('click', () => {
+    actions.signOut();
+  });
 
   document.getElementById('setting-theme-select')?.addEventListener('change', (e) => {
     actions.updateSettings({ theme: e.target.value });

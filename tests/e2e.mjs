@@ -3,12 +3,51 @@ import fs from 'node:fs';
 import path from 'node:path';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
 
-const require = createRequire(import.meta.url);
-const { chromium, webkit } = require('C:/Users/aa89943/.gemini/antigravity/scratch/.twa-toolchain/test-runner/node_modules/playwright');
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const ROOT_DIR = path.resolve(__dirname, '..');
 
-const ROOT_DIR = path.resolve('C:/Users/aa89943/.gemini/antigravity/scratch/mi-hogar');
-const CHROME_PATH = 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
+function resolvePlaywright() {
+  const require = createRequire(import.meta.url);
+  const candidates = [
+    process.env.PLAYWRIGHT_PATH,
+    'playwright',
+    path.resolve(ROOT_DIR, 'node_modules/playwright'),
+    path.resolve(ROOT_DIR, '../.twa-toolchain/test-runner/node_modules/playwright'),
+  ].filter(Boolean);
+
+  for (const candidate of candidates) {
+    try {
+      return require(candidate);
+    } catch {
+      // try next candidate
+    }
+  }
+  throw new Error(
+    'No se encontró Playwright. Instala playwright o define PLAYWRIGHT_PATH.'
+  );
+}
+
+function resolveChromiumExecutable() {
+  const candidates = [
+    process.env.CHROME_PATH,
+    'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+    'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+    '/usr/bin/google-chrome',
+    '/usr/bin/chromium',
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+  ].filter(Boolean);
+
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  return undefined; // Let Playwright use its bundled browser if available
+}
+
+const { chromium, webkit } = resolvePlaywright();
+const CHROME_PATH = resolveChromiumExecutable();
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',

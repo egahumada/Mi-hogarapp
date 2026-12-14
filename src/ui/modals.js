@@ -12,7 +12,7 @@ export function closeModal() {
   if (root) root.innerHTML = '';
 }
 
-function mountModal(title, bodyHtml, { onMount } = {}) {
+export function mountModal(title, bodyHtml, { onMount } = {}) {
   const root = getModalRoot();
   if (!root) return;
 
