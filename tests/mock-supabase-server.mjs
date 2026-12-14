@@ -334,19 +334,42 @@ export function startMockSupabaseServer({ emailConfigured = false } = {}) {
 
       if (req.method === 'POST') {
         const items = Array.isArray(body) ? body : [body];
+        const onConflict = u.searchParams.get('on_conflict') || 'id';
         const saved = [];
         for (const item of items) {
           const hhId = item.household_id;
           if (!isMember(user.id, hhId)) {
             return json(403, { message: 'Violación de RLS: no perteneces a este hogar.' });
           }
+
+          if (table === 'products' && item.shopping_list_id) {
+            const parentList = db.shopping_lists.find((l) => l.id === item.shopping_list_id);
+            if (!parentList) {
+              return json(409, {
+                code: '23503',
+                message: 'insert or update on table "products" violates foreign key constraint "products_shopping_list_id_fkey"',
+              });
+            }
+          }
+
           const now = new Date().toISOString();
-          const idx = db[table].findIndex((r) => r.id === item.id);
+          let idx = -1;
+          if (onConflict === 'household_id,month_key' && table === 'shopping_lists') {
+            idx = db[table].findIndex(
+              (r) => r.household_id === item.household_id && r.month_key === item.month_key
+            );
+          } else if (onConflict === 'shopping_list_id' && (table === 'budgets' || table === 'monthly_history')) {
+            idx = db[table].findIndex((r) => r.shopping_list_id === item.shopping_list_id);
+          } else {
+            idx = db[table].findIndex((r) => r.id === item.id);
+          }
+
           if (idx >= 0) {
             const oldRow = db[table][idx];
             const updated = {
               ...oldRow,
               ...item,
+              id: oldRow.id, // PostgREST on_conflict preserves existing PK id
               version: table === 'products' ? (oldRow.version || 1) + 1 : oldRow.version,
               updated_at: now,
             };
@@ -354,6 +377,18 @@ export function startMockSupabaseServer({ emailConfigured = false } = {}) {
             saved.push(updated);
             broadcastRealtime(table, 'UPDATE', updated, oldRow);
           } else {
+            // Enforce PostgreSQL UNIQUE (household_id, month_key) on shopping_lists
+            if (
+              table === 'shopping_lists' &&
+              db.shopping_lists.some(
+                (l) => l.household_id === item.household_id && l.month_key === item.month_key
+              )
+            ) {
+              return json(409, {
+                code: '23505',
+                message: 'duplicate key value violates unique constraint "shopping_lists_household_id_month_key_key"',
+              });
+            }
             const created = {
               ...item,
               id: item.id || crypto.randomUUID(),

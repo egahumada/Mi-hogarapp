@@ -104,7 +104,54 @@ export class SupabaseCloudStore {
     };
   }
 
-  async upsertShoppingList(householdId, month) {
+  async fetchShoppingListByMonthKey(householdId, monthKey) {
+    const rows = await this.client.rest(
+      `/shopping_lists?household_id=eq.${encodeURIComponent(householdId)}&month_key=eq.${encodeURIComponent(monthKey)}&select=*`
+    );
+    return rows?.[0] || null;
+  }
+
+  async fetchBudgetByListId(shoppingListId) {
+    const rows = await this.client.rest(
+      `/budgets?shopping_list_id=eq.${encodeURIComponent(shoppingListId)}&select=*`
+    );
+    return rows?.[0] || null;
+  }
+
+  /**
+   * Operación idempotente que garantiza exactamente una lista por (household_id, month_key).
+   * Si ya existe en Supabase, reutiliza su ID canónico sin violar la restricción UNIQUE.
+   */
+  async ensureShoppingList(householdId, month) {
+    const existing = await this.fetchShoppingListByMonthKey(householdId, month.monthKey);
+    if (existing) {
+      if (existing.id === month.id) {
+        const updatedRows = await this.client.rest(
+          `/shopping_lists?id=eq.${encodeURIComponent(existing.id)}`,
+          {
+            method: 'PATCH',
+            headers: { Prefer: 'return=representation' },
+            body: {
+              label: month.label,
+              status: month.status === 'closed' ? 'closed' : 'active',
+              notes: month.notes || '',
+              closed_at: month.closedAt || null,
+            },
+          }
+        );
+        const row = Array.isArray(updatedRows) ? updatedRows[0] || existing : updatedRows || existing;
+        return { row, canonicalMonthId: row.id, remappedFromId: null, existed: true };
+      }
+
+      // Ya existe otra lista con el mismo (household_id, month_key): reutilizamos su ID
+      return {
+        row: existing,
+        canonicalMonthId: existing.id,
+        remappedFromId: month.id,
+        existed: true,
+      };
+    }
+
     const userId = this.client.getUser()?.id || null;
     const row = {
       id: month.id,
@@ -117,23 +164,62 @@ export class SupabaseCloudStore {
       closed_at: month.closedAt || null,
     };
 
-    const res = await this.client.rest('/shopping_lists?on_conflict=id', {
-      method: 'POST',
-      headers: { Prefer: 'resolution=merge-duplicates,return=representation' },
-      body: row,
-    });
-    return Array.isArray(res) ? res[0] : res;
+    try {
+      const res = await this.client.rest('/shopping_lists?on_conflict=household_id,month_key', {
+        method: 'POST',
+        headers: { Prefer: 'resolution=merge-duplicates,return=representation' },
+        body: row,
+      });
+      const saved = Array.isArray(res) ? res[0] : res;
+      if (saved?.id) {
+        return {
+          row: saved,
+          canonicalMonthId: saved.id,
+          remappedFromId: saved.id !== month.id ? month.id : null,
+          existed: saved.id !== month.id,
+        };
+      }
+    } catch (err) {
+      const msg = String(err?.message || '').toLowerCase();
+      if (
+        err?.status === 409 ||
+        err?.code === '23505' ||
+        msg.includes('shopping_lists_household_id_month_key_key') ||
+        msg.includes('duplicate key')
+      ) {
+        const winner = await this.fetchShoppingListByMonthKey(householdId, month.monthKey);
+        if (winner) {
+          return {
+            row: winner,
+            canonicalMonthId: winner.id,
+            remappedFromId: winner.id !== month.id ? month.id : null,
+            existed: true,
+          };
+        }
+      }
+      throw err;
+    }
+
+    return { row, canonicalMonthId: row.id, remappedFromId: null, existed: false };
+  }
+
+  async upsertShoppingList(householdId, month) {
+    const res = await this.ensureShoppingList(householdId, month);
+    return res.row;
   }
 
   async upsertBudget(householdId, month) {
     const userId = this.client.getUser()?.id || null;
+    const listId = month.id;
+    const existingBudget = await this.fetchBudgetByListId(listId);
+
     const row = {
-      id: month.budgetId || generateId(),
+      id: existingBudget?.id || month.budgetId || generateId(),
       household_id: householdId,
-      shopping_list_id: month.id,
+      shopping_list_id: listId,
       total_budget: sanitizeCLP(month.budget),
       category_budgets: month.categoryBudgets || createEmptyCategoryBudgets(),
-      created_by: userId,
+      created_by: existingBudget?.created_by || userId,
     };
 
     const res = await this.client.rest('/budgets?on_conflict=shopping_list_id', {

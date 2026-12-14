@@ -62,6 +62,8 @@ export class SyncEngine {
     this.activeHouseholdId = null;
     this._unsubscribeMutation = null;
     this._flushPromise = null;
+    this._pullPromise = null;
+    this._remappedMonths = new Map();
   }
 
   async _refreshPendingCount() {
@@ -263,18 +265,60 @@ export class SyncEngine {
     }
   }
 
+  _resolveMonthId(monthId) {
+    let curr = monthId;
+    const visited = new Set();
+    while (curr && this._remappedMonths.has(curr) && !visited.has(curr)) {
+      visited.add(curr);
+      curr = this._remappedMonths.get(curr);
+    }
+    return curr;
+  }
+
+  async _ensureAndRemapMonth(hhId, monthObj) {
+    if (!monthObj) return null;
+    const resolvedId = this._resolveMonthId(monthObj.id);
+    const localMonth =
+      resolvedId !== monthObj.id
+        ? (await this.repository.adapter.getMonthById(resolvedId)) || { ...monthObj, id: resolvedId }
+        : monthObj;
+
+    const ensured = await this.cloudStore.ensureShoppingList(hhId, localMonth);
+    if (ensured.remappedFromId && ensured.canonicalMonthId) {
+      this._remappedMonths.set(ensured.remappedFromId, ensured.canonicalMonthId);
+      const existingBudget = await this.cloudStore.fetchBudgetByListId(ensured.canonicalMonthId);
+      const canonicalMonth = mapRemoteListAndBudgetToMonth(ensured.row, existingBudget);
+      await this.repository.adapter.remapMonthId(ensured.remappedFromId, canonicalMonth);
+      this.onRemoteUpdate?.({ table: 'shopping_lists', eventType: 'REMAPPED' });
+    }
+    return ensured.canonicalMonthId;
+  }
+
   async _executeOpWithConflictCheck(op) {
     const hhId = op.householdId;
 
     if (op.entityType === 'shopping_list' && op.action === 'upsert') {
-      await this.cloudStore.upsertShoppingList(hhId, op.payload);
+      await this._ensureAndRemapMonth(hhId, op.payload);
       return;
     }
 
     if (op.entityType === 'budget' && op.action === 'upsert') {
-      const saved = await this.cloudStore.upsertBudget(hhId, op.payload);
+      const targetMonthId = this._resolveMonthId(op.entityId);
+      const localMonth =
+        (await this.repository.adapter.getMonthById(targetMonthId)) || {
+          ...op.payload,
+          id: targetMonthId,
+        };
+      const canonicalMonthId = await this._ensureAndRemapMonth(hhId, localMonth);
+      const monthForBudget = {
+        ...localMonth,
+        id: canonicalMonthId,
+        budget: op.payload.budget ?? localMonth.budget,
+        categoryBudgets: op.payload.categoryBudgets ?? localMonth.categoryBudgets,
+      };
+      const saved = await this.cloudStore.upsertBudget(hhId, monthForBudget);
       if (saved?.id) {
-        const existingMonth = await this.repository.adapter.getMonthById(op.entityId);
+        const existingMonth = await this.repository.adapter.getMonthById(canonicalMonthId);
         if (existingMonth && existingMonth.budgetId !== saved.id) {
           await this.repository.adapter.saveMonth({ ...existingMonth, budgetId: saved.id });
         }
@@ -283,7 +327,16 @@ export class SyncEngine {
     }
 
     if (op.entityType === 'monthly_history' && op.action === 'upsert') {
-      await this.cloudStore.upsertHistorySnapshot(hhId, op.payload);
+      const targetMonthId = this._resolveMonthId(op.payload?.monthId || op.entityId);
+      const parentMonth = await this.repository.adapter.getMonthById(targetMonthId);
+      const canonicalMonthId = parentMonth
+        ? await this._ensureAndRemapMonth(hhId, parentMonth)
+        : targetMonthId;
+      await this.cloudStore.upsertHistorySnapshot(hhId, {
+        ...op.payload,
+        id: canonicalMonthId,
+        monthId: canonicalMonthId,
+      });
       return;
     }
 
@@ -293,15 +346,16 @@ export class SyncEngine {
         return;
       }
 
-      // Asegurar que la lista mensual padre exista en Supabase antes de guardar el producto
-      if (op.payload?.monthId) {
-        const parentMonth = await this.repository.adapter.getMonthById(op.payload.monthId);
+      let productPayload = { ...op.payload };
+      // Asegurar que la lista mensual padre exista y usar su ID canónico en Supabase
+      if (productPayload.monthId) {
+        const resolvedMonthId = this._resolveMonthId(productPayload.monthId);
+        const parentMonth = await this.repository.adapter.getMonthById(resolvedMonthId);
         if (parentMonth) {
-          try {
-            await this.cloudStore.upsertShoppingList(hhId, parentMonth);
-          } catch {
-            // Si ya existe con otro conflicto menor, continuamos con el upsert del producto
-          }
+          const canonicalMonthId = await this._ensureAndRemapMonth(hhId, parentMonth);
+          productPayload = { ...productPayload, monthId: canonicalMonthId };
+        } else {
+          productPayload = { ...productPayload, monthId: resolvedMonthId };
         }
       }
 
@@ -312,9 +366,9 @@ export class SyncEngine {
           remote &&
           remote.updatedAt &&
           remote.updatedAt > op.baseUpdatedAt &&
-          productsDiffer(remote, op.payload)
+          productsDiffer(remote, productPayload)
         ) {
-          const localTime = new Date(op.payload.updatedAt || 0).getTime();
+          const localTime = new Date(productPayload.updatedAt || 0).getTime();
           const remoteTime = new Date(remote.updatedAt || 0).getTime();
 
           if (remoteTime >= localTime) {
@@ -334,14 +388,14 @@ export class SyncEngine {
             return;
           } else {
             // Versión local más reciente gana -> se envía y se notifica
-            const saved = await this.cloudStore.upsertProduct(hhId, op.payload);
+            const saved = await this.cloudStore.upsertProduct(hhId, productPayload);
             if (saved) await this.repository.adapter.saveProduct(saved);
             const conflict = {
               id: generateId(),
               entityId: op.entityId,
-              productName: op.payload.name,
+              productName: productPayload.name,
               winner: 'local',
-              message: `"${op.payload.name}" tenía cambios remotos previos; prevaleció tu edición más reciente.`,
+              message: `"${productPayload.name}" tenía cambios remotos previos; prevaleció tu edición más reciente.`,
               resolvedAt: new Date().toISOString(),
             };
             this.conflicts.push(conflict);
@@ -351,7 +405,7 @@ export class SyncEngine {
         }
       }
 
-      const saved = await this.cloudStore.upsertProduct(hhId, op.payload);
+      const saved = await this.cloudStore.upsertProduct(hhId, productPayload);
       if (saved) {
         await this.repository.adapter.saveProduct(saved);
       }
@@ -360,54 +414,80 @@ export class SyncEngine {
 
   async pullHousehold(householdId = this.activeHouseholdId) {
     if (!householdId) return null;
-    await this._setStatus('syncing');
+    if (this._pullPromise) return this._pullPromise;
+
+    this._pullPromise = (async () => {
+      await this._setStatus('syncing');
+
+      try {
+        // Primero intentamos empujar cambios locales pendientes antes de descargar
+        const pendingBefore = await this.repository.adapter.getSyncQueue(householdId);
+        if (pendingBefore.length > 0) {
+          const res = await this.flushQueue();
+          if (res.remaining > 0) {
+            return null;
+          }
+        }
+
+        let data = await this.cloudStore.fetchHouseholdData(householdId);
+
+        if (data.months.length === 0) {
+          const firstMonth = createMonthRecord({
+            householdId,
+            monthKey: getCurrentMonthKey(),
+            budget: 0,
+            categoryBudgets: createEmptyCategoryBudgets(),
+          });
+          const ensured = await this.cloudStore.ensureShoppingList(householdId, firstMonth);
+          const canonicalId = ensured.canonicalMonthId || firstMonth.id;
+          const canonicalMonth = {
+            ...firstMonth,
+            id: canonicalId,
+            label: ensured.row?.label || firstMonth.label,
+          };
+          const existingBudget = await this.cloudStore.fetchBudgetByListId(canonicalId);
+          if (!existingBudget) {
+            const savedBudget = await this.cloudStore.upsertBudget(householdId, canonicalMonth);
+            canonicalMonth.budgetId = savedBudget?.id || canonicalMonth.budgetId;
+          } else {
+            canonicalMonth.budgetId = existingBudget.id;
+            canonicalMonth.budget = Number(existingBudget.total_budget) || 0;
+          }
+          // Re-leer estado remoto para conservar cualquier dato recién creado por otro integrante
+          data = await this.cloudStore.fetchHouseholdData(householdId);
+          if (data.months.length === 0) {
+            data.months.push(canonicalMonth);
+          }
+        }
+
+        await this.repository.adapter.replaceHouseholdCache(householdId, data);
+
+        // Reaplicar cualquier operación pendiente remanente para no perder ediciones offline
+        const remainingQueue = await this.repository.adapter.getSyncQueue(householdId);
+        for (const op of remainingQueue) {
+          if (op.entityType === 'product') {
+            if (op.action === 'delete') await this.repository.adapter.deleteProduct(op.entityId);
+            else await this.repository.adapter.saveProduct(op.payload);
+          } else if (op.entityType === 'shopping_list' || op.entityType === 'budget') {
+            await this.repository.adapter.saveMonth(op.payload);
+          } else if (op.entityType === 'monthly_history') {
+            await this.repository.adapter.saveSnapshot(op.payload);
+          }
+        }
+
+        await this._setStatus('synced');
+        return data;
+      } catch (err) {
+        const msg = String(err?.message || 'Error al sincronizar');
+        await this._setStatus(isNetworkError(err) ? 'offline' : 'error', msg);
+        throw err;
+      }
+    })();
 
     try {
-      // Primero intentamos empujar cambios locales pendientes antes de descargar
-      const pendingBefore = await this.repository.adapter.getSyncQueue(householdId);
-      if (pendingBefore.length > 0) {
-        const res = await this.flushQueue();
-        if (res.remaining > 0) {
-          return null;
-        }
-      }
-
-      const data = await this.cloudStore.fetchHouseholdData(householdId);
-
-      if (data.months.length === 0) {
-        const firstMonth = createMonthRecord({
-          householdId,
-          monthKey: getCurrentMonthKey(),
-          budget: 0,
-          categoryBudgets: createEmptyCategoryBudgets(),
-        });
-        await this.cloudStore.upsertShoppingList(householdId, firstMonth);
-        const savedBudget = await this.cloudStore.upsertBudget(householdId, firstMonth);
-        firstMonth.budgetId = savedBudget?.id || firstMonth.budgetId;
-        data.months.push(firstMonth);
-      }
-
-      await this.repository.adapter.replaceHouseholdCache(householdId, data);
-
-      // Reaplicar cualquier operación pendiente remanente para no perder ediciones offline
-      const remainingQueue = await this.repository.adapter.getSyncQueue(householdId);
-      for (const op of remainingQueue) {
-        if (op.entityType === 'product') {
-          if (op.action === 'delete') await this.repository.adapter.deleteProduct(op.entityId);
-          else await this.repository.adapter.saveProduct(op.payload);
-        } else if (op.entityType === 'shopping_list' || op.entityType === 'budget') {
-          await this.repository.adapter.saveMonth(op.payload);
-        } else if (op.entityType === 'monthly_history') {
-          await this.repository.adapter.saveSnapshot(op.payload);
-        }
-      }
-
-      await this._setStatus('synced');
-      return data;
-    } catch (err) {
-      const msg = String(err?.message || 'Error al sincronizar');
-      await this._setStatus(isNetworkError(err) ? 'offline' : 'error', msg);
-      throw err;
+      return await this._pullPromise;
+    } finally {
+      this._pullPromise = null;
     }
   }
 

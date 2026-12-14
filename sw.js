@@ -1,4 +1,4 @@
-const CACHE_NAME = 'mi-hogar-v2.0.3';
+const CACHE_NAME = 'mi-hogar-v2.0.4';
 
 const APP_SHELL_ASSETS = [
   './',

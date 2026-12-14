@@ -111,24 +111,33 @@ export async function migrateLocalDataToHousehold({ adapter, cloudStore, househo
 
   for (const lm of localMonths) {
     const existingRemote = remoteByMonthKey.get(lm.monthKey);
-    const targetListId = existingRemote
+    const candidateId = existingRemote
       ? existingRemote.id
       : deterministicUuid(`${householdId}:month:${lm.monthKey}`);
+
+    const monthPayload = {
+      ...lm,
+      id: candidateId,
+      budgetId: existingRemote?.budgetId || deterministicUuid(`${householdId}:budget:${lm.monthKey}`),
+    };
+
+    const ensured = await cloudStore.ensureShoppingList(householdId, monthPayload);
+    const targetListId = ensured.canonicalMonthId || candidateId;
 
     localMonthToRemoteId.set(lm.id, targetListId);
     migratedMonthKeys.push(lm.monthKey);
 
-    if (!existingRemote) {
-      const monthPayload = {
-        ...lm,
-        id: targetListId,
-        budgetId: deterministicUuid(`${householdId}:budget:${lm.monthKey}`),
-      };
-      await cloudStore.upsertShoppingList(householdId, monthPayload);
-      await cloudStore.upsertBudget(householdId, monthPayload);
-    } else if (existingRemote.budget === 0 && sanitizeCLP(lm.budget) > 0) {
+    const existingBudget = await cloudStore.fetchBudgetByListId(targetListId);
+    if (!existingBudget) {
       await cloudStore.upsertBudget(householdId, {
-        ...existingRemote,
+        ...monthPayload,
+        id: targetListId,
+      });
+    } else if (Number(existingBudget.total_budget) === 0 && sanitizeCLP(lm.budget) > 0) {
+      await cloudStore.upsertBudget(householdId, {
+        ...monthPayload,
+        id: targetListId,
+        budgetId: existingBudget.id,
         budget: sanitizeCLP(lm.budget),
         categoryBudgets: lm.categoryBudgets,
       });

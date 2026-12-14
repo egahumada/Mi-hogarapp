@@ -112,6 +112,30 @@ class FullInMemoryAdapter extends StorageAdapter {
   async putSyncMeta(key, value) {
     this.syncMeta.set(key, { key, value, updatedAt: new Date().toISOString() });
   }
+  async remapMonthId(oldMonthId, canonicalMonth) {
+    if (!canonicalMonth?.id || !oldMonthId || oldMonthId === canonicalMonth.id) return canonicalMonth;
+    const oldMonth = this.months.get(oldMonthId);
+    if (oldMonth) this.months.delete(oldMonthId);
+    this.months.set(canonicalMonth.id, structuredClone(canonicalMonth));
+    for (const [pid, prod] of this.products.entries()) {
+      if (prod.monthId === oldMonthId) {
+        this.products.set(pid, { ...prod, monthId: canonicalMonth.id });
+      }
+    }
+    for (const [qid, op] of this.syncQueue.entries()) {
+      if (op.entityType === 'product' && op.payload?.monthId === oldMonthId) {
+        this.syncQueue.set(qid, { ...op, payload: { ...op.payload, monthId: canonicalMonth.id } });
+      } else if (op.entityType === 'budget' && op.entityId === oldMonthId) {
+        this.syncQueue.set(qid, {
+          ...op,
+          entityId: canonicalMonth.id,
+          entityKey: `${op.householdId}:budget:${canonicalMonth.id}`,
+          payload: { ...op.payload, id: canonicalMonth.id },
+        });
+      }
+    }
+    return canonicalMonth;
+  }
 }
 
 function memStorage() {
@@ -314,6 +338,111 @@ test('Fase 4: Local IndexedDB migration is idempotent, verified, and preserves l
     const backup = await adapter.getSyncMeta(`backup_pre_migration:${hh.id}`);
     assert.ok(backup?.value?.savedAt);
   } finally {
+    await mock.stop();
+  }
+});
+
+test('Shopping list sync reuses existing (household_id, month_key) without 409 duplicate constraint errors', async () => {
+  const mock = startMockSupabaseServer();
+  const baseUrl = await mock.start();
+  const anonKey = 'public-anon-key-12345678901234567890';
+
+  const clientA = new SupabaseClient({ url: baseUrl, anonKey, storageImpl: memStorage() });
+  const clientB = new SupabaseClient({ url: baseUrl, anonKey, storageImpl: memStorage() });
+
+  await clientA.signUp({ email: 'uno@dup.cl', password: 'secret123' });
+  await clientB.signUp({ email: 'dos@dup.cl', password: 'secret123' });
+
+  const hhSvcA = new HouseholdService(clientA);
+  const hhSvcB = new HouseholdService(clientB);
+  const hh = await hhSvcA.createHousehold({ name: 'Hogar Sin Duplicados' });
+  const { invitation } = await hhSvcA.createInvitation({
+    householdId: hh.id,
+    invitedEmail: 'dos@dup.cl',
+  });
+  await hhSvcB.acceptInvitation({ token: invitation.token });
+
+  const adapterB = new FullInMemoryAdapter();
+  const repoB = new MiHogarRepository(adapterB);
+  const syncA = new SyncEngine({
+    repository: new MiHogarRepository(new FullInMemoryAdapter()),
+    cloudStore: new SupabaseCloudStore(clientA),
+    realtimeClient: null,
+  });
+  const syncB = new SyncEngine({
+    repository: repoB,
+    cloudStore: new SupabaseCloudStore(clientB),
+    realtimeClient: null,
+  });
+
+  try {
+    // Device A initializes current month on Supabase with its UUID
+    syncA.start(hh.id);
+    const pulledA = await syncA.pullHousehold(hh.id);
+    const serverMonth = pulledA.months[0];
+
+    // Meanwhile Device B created the same monthKey offline with a DIFFERENT provisional UUID + product + budget
+    repoB.setHouseholdScope(hh.id);
+    await syncB.start(hh.id);
+    const offlineMonth = createMonthRecord({
+      id: '11111111-1111-4111-8111-999999999999',
+      householdId: hh.id,
+      monthKey: serverMonth.monthKey,
+      budget: 240000,
+    });
+    await adapterB.saveMonth(offlineMonth);
+    await syncB.enqueueMutation({
+      householdId: hh.id,
+      entityType: 'shopping_list',
+      action: 'upsert',
+      entityId: offlineMonth.id,
+      payload: offlineMonth,
+    });
+    await syncB.enqueueMutation({
+      householdId: hh.id,
+      entityType: 'budget',
+      action: 'upsert',
+      entityId: offlineMonth.id,
+      payload: offlineMonth,
+    });
+    const offlineProd = createProductRecord({
+      householdId: hh.id,
+      monthId: offlineMonth.id,
+      name: 'Pan de molde',
+      category: 'despensa',
+      quantity: 2,
+      unit: 'un',
+      estimatedPrice: 3200,
+    });
+    await adapterB.saveProduct(offlineProd);
+    await syncB.enqueueMutation({
+      householdId: hh.id,
+      entityType: 'product',
+      action: 'upsert',
+      entityId: offlineProd.id,
+      payload: offlineProd,
+    });
+
+    // Device B syncs -> must NOT throw shopping_lists_household_id_month_key_key,
+    // must reuse serverMonth.id, remap local cache, and save Pan de molde + budget on serverMonth.id!
+    const flushRes = await syncB.flushQueue();
+    assert.equal(flushRes.remaining, 0);
+    assert.equal(flushRes.error, undefined);
+
+    // Repeat pull twice (simulating app reload + re-sync)
+    await syncB.pullHousehold(hh.id);
+    await syncB.pullHousehold(hh.id);
+
+    const cloudData = await new SupabaseCloudStore(clientA).fetchHouseholdData(hh.id);
+    assert.equal(cloudData.months.length, 1);
+    assert.equal(cloudData.months[0].id, serverMonth.id);
+    assert.equal(cloudData.months[0].budget, 240000);
+    assert.equal(cloudData.products.length, 1);
+    assert.equal(cloudData.products[0].monthId, serverMonth.id);
+    assert.equal(cloudData.products[0].name, 'Pan de molde');
+  } finally {
+    syncA.stop();
+    syncB.stop();
     await mock.stop();
   }
 });

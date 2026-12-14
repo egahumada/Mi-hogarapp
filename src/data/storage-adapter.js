@@ -94,4 +94,8 @@ export class StorageAdapter {
   }
 
   async putSyncMeta(_key, _value) {}
+
+  async remapMonthId(_oldMonthId, canonicalMonth) {
+    return canonicalMonth;
+  }
 }

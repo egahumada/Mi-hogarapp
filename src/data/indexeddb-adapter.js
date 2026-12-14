@@ -323,6 +323,130 @@ export class IndexedDBAdapter extends StorageAdapter {
     await transactionDone(tx);
   }
 
+  /**
+   * Unifica un ID local provisional de lista mensual con el ID canónico existente en Supabase
+   * sin perder productos, presupuesto, historial ni operaciones pendientes en cola.
+   */
+  async remapMonthId(oldMonthId, canonicalMonth) {
+    if (!canonicalMonth?.id || !oldMonthId || oldMonthId === canonicalMonth.id) {
+      if (canonicalMonth?.id) {
+        await this.saveMonth(canonicalMonth);
+      }
+      return canonicalMonth;
+    }
+
+    const db = await this.init();
+    const tx = db.transaction(
+      [STORES.MONTHS, STORES.PRODUCTS, STORES.SNAPSHOTS, STORES.SYNC_QUEUE, STORES.SETTINGS],
+      'readwrite'
+    );
+
+    const monthStore = tx.objectStore(STORES.MONTHS);
+    const productStore = tx.objectStore(STORES.PRODUCTS);
+    const snapStore = tx.objectStore(STORES.SNAPSHOTS);
+    const queueStore = tx.objectStore(STORES.SYNC_QUEUE);
+    const settingsStore = tx.objectStore(STORES.SETTINGS);
+
+    const [oldMonth, existingCanonical, oldProducts, allSnaps, allQueue, settings] = await Promise.all([
+      requestToPromise(monthStore.get(oldMonthId)),
+      requestToPromise(monthStore.get(canonicalMonth.id)),
+      requestToPromise(productStore.index('by_monthId').getAll(oldMonthId)),
+      requestToPromise(snapStore.getAll()),
+      requestToPromise(queueStore.getAll()),
+      requestToPromise(settingsStore.get('app_settings')),
+    ]);
+
+    const mergedBudget =
+      (existingCanonical?.budget || 0) > 0
+        ? existingCanonical.budget
+        : (canonicalMonth.budget || 0) > 0
+        ? canonicalMonth.budget
+        : oldMonth?.budget || 0;
+
+    const mergedCategoryBudgets =
+      (existingCanonical?.budget || 0) > 0
+        ? existingCanonical.categoryBudgets
+        : (canonicalMonth.budget || 0) > 0
+        ? canonicalMonth.categoryBudgets
+        : oldMonth?.categoryBudgets || canonicalMonth.categoryBudgets;
+
+    const unifiedMonth = {
+      ...canonicalMonth,
+      budget: mergedBudget,
+      categoryBudgets: mergedCategoryBudgets,
+      budgetId: canonicalMonth.budgetId || existingCanonical?.budgetId || oldMonth?.budgetId || null,
+    };
+
+    if (oldMonth) {
+      monthStore.delete(oldMonthId);
+    }
+    monthStore.put(unifiedMonth);
+
+    for (const prod of oldProducts) {
+      productStore.put({
+        ...prod,
+        monthId: canonicalMonth.id,
+        householdId: canonicalMonth.householdId || prod.householdId || null,
+      });
+    }
+
+    for (const snap of allSnaps) {
+      if (snap.monthId === oldMonthId) {
+        snapStore.delete(snap.id);
+        snapStore.put({
+          ...snap,
+          id: canonicalMonth.id,
+          monthId: canonicalMonth.id,
+          householdId: canonicalMonth.householdId || snap.householdId || null,
+        });
+      }
+    }
+
+    for (const op of allQueue) {
+      if (op.entityType === 'product' && op.payload?.monthId === oldMonthId) {
+        queueStore.put({
+          ...op,
+          payload: { ...op.payload, monthId: canonicalMonth.id },
+        });
+      } else if (op.entityType === 'budget' && op.entityId === oldMonthId) {
+        queueStore.put({
+          ...op,
+          entityId: canonicalMonth.id,
+          entityKey: `${op.householdId}:budget:${canonicalMonth.id}`,
+          payload: { ...op.payload, id: canonicalMonth.id, budgetId: unifiedMonth.budgetId },
+        });
+      } else if (op.entityType === 'monthly_history' && op.payload?.monthId === oldMonthId) {
+        queueStore.put({
+          ...op,
+          entityId: canonicalMonth.id,
+          entityKey: `${op.householdId}:monthly_history:${canonicalMonth.id}`,
+          payload: { ...op.payload, id: canonicalMonth.id, monthId: canonicalMonth.id },
+        });
+      }
+    }
+
+    if (settings) {
+      const nextByScope = { ...(settings.activeMonthByScope || {}) };
+      let changed = false;
+      for (const [k, v] of Object.entries(nextByScope)) {
+        if (v === oldMonthId) {
+          nextByScope[k] = canonicalMonth.id;
+          changed = true;
+        }
+      }
+      if (settings.activeMonthId === oldMonthId || changed) {
+        settingsStore.put({
+          ...settings,
+          activeMonthId: settings.activeMonthId === oldMonthId ? canonicalMonth.id : settings.activeMonthId,
+          activeMonthByScope: nextByScope,
+        });
+      }
+    }
+
+    await transactionDone(tx);
+    return unifiedMonth;
+  }
+
   async exportAll() {
     const [months, products, snapshots, settings] = await Promise.all([
       this.getAllMonthsRaw(),

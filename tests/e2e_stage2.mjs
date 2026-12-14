@@ -335,6 +335,35 @@ async function main() {
     assert.ok(histText.includes('200.000'));
     console.log('PASS [I & J]: Sign-out preserves local data and sign-in restores shared household & monthly history.');
 
+    // ---- K: Create new household (with importLocal checked), sync, reload, re-sync -> zero duplicate errors ----
+    await pageA.locator('#bottom-nav .nav-item[data-tab="ajustes"]').click();
+    await pageA.click('#settings-household-btn');
+    await pageA.click('#hh-open-create-btn');
+    await pageA.fill('#hh-name-input', 'Hogar Recarga');
+    await pageA.click('#create-household-form button[type="submit"]');
+    await pageA.waitForSelector('.toast');
+
+    await pageA.locator('#bottom-nav .nav-item[data-tab="compras"]').click();
+    await pageA.click('#compras-fab-add');
+    await pageA.fill('#prod-name', 'Yogurt natural');
+    await pageA.fill('#prod-est', '1800');
+    await pageA.click('#product-form button[type="submit"]');
+    await pageA.waitForSelector('.product-card:has-text("Yogurt natural")');
+
+    await pageA.reload({ waitUntil: 'networkidle' });
+    await pageA.waitForSelector('#hero-available');
+    await pageA.locator('#bottom-nav .nav-item[data-tab="ajustes"]').click();
+    await pageA.click('#settings-sync-now-btn');
+    await pageA.waitForSelector('.toast');
+
+    assert.equal(await pageA.locator('.sync-status-bar.is-error').count(), 0);
+    const recargaHh = mockSupabase.db.households.find((h) => h.name === 'Hogar Recarga');
+    const recargaLists = mockSupabase.db.shopping_lists.filter((l) => l.household_id === recargaHh.id);
+    const recargaProds = mockSupabase.db.products.filter((p) => p.household_id === recargaHh.id);
+    assert.equal(recargaLists.length, 1);
+    assert.equal(recargaProds.filter((p) => p.name === 'Yogurt natural').length, 1);
+    console.log('PASS [K]: New household + reload + re-sync completed with zero UNIQUE constraint errors and zero duplicates.');
+
     assert.deepEqual(errors, [], `Unexpected errors: ${errors.join('; ')}`);
     console.log('ALL STAGE 2 E2E SCENARIOS (A-J) PASSED SUCCESSFULLY.');
   } finally {
