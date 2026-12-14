@@ -1,5 +1,0 @@
-publishable key default: sb_publishable_cQJCABZMO2lIvk6zJnGLBg__kyQJjay
-
-Secret keys default: sb_publishable_cQJCABZMO2lIvk6zJnGLBg__kyQJjay
-
-https://hpzpuljdqbnrbngfdhfi.supabase.co
