@@ -1,0 +1,91 @@
+const CACHE_NAME = 'mi-hogar-v1.0.0';
+
+const APP_SHELL_ASSETS = [
+  './',
+  './index.html',
+  './manifest.json',
+  './icons/icon.svg',
+  './icons/icon-192.png',
+  './icons/icon-512.png',
+  './icons/icon-maskable-512.png',
+  './icons/apple-touch-icon.png',
+  './src/styles/app.css',
+  './src/main.js',
+  './src/domain/constants.js',
+  './src/domain/currency.js',
+  './src/domain/calculations.js',
+  './src/domain/dates.js',
+  './src/data/types.js',
+  './src/data/storage-adapter.js',
+  './src/data/indexeddb-adapter.js',
+  './src/data/supabase-adapter.stub.js',
+  './src/data/repository.js',
+  './src/data/seed.js',
+  './src/ui/icons.js',
+  './src/ui/toast.js',
+  './src/ui/modals.js',
+  './src/ui/views/inicio.js',
+  './src/ui/views/compras.js',
+  './src/ui/views/presupuesto.js',
+  './src/ui/views/historial.js',
+  './src/ui/views/ajustes.js'
+];
+
+self.addEventListener('install', (event) => {
+  event.waitUntil(
+    caches.open(CACHE_NAME).then((cache) => cache.addAll(APP_SHELL_ASSETS))
+  );
+  self.skipWaiting();
+});
+
+self.addEventListener('activate', (event) => {
+  event.waitUntil(
+    caches.keys().then((keys) =>
+      Promise.all(
+        keys
+          .filter((key) => key !== CACHE_NAME)
+          .map((oldKey) => caches.delete(oldKey))
+      )
+    )
+  );
+  self.clients.claim();
+});
+
+self.addEventListener('fetch', (event) => {
+  const { request } = event;
+  if (request.method !== 'GET') return;
+
+  const url = new URL(request.url);
+  if (url.origin !== self.location.origin) return;
+
+  // Navigation requests: network-first, fallback to cached index.html
+  if (request.mode === 'navigate') {
+    event.respondWith(
+      fetch(request)
+        .then((response) => {
+          const clone = response.clone();
+          caches.open(CACHE_NAME).then((cache) => cache.put('./index.html', clone));
+          return response;
+        })
+        .catch(() => caches.match('./index.html'))
+    );
+    return;
+  }
+
+  // Static assets: stale-while-revalidate for fast loads + freshness
+  event.respondWith(
+    caches.match(request).then((cached) => {
+      const networkFetch = fetch(request)
+        .then((response) => {
+          if (response && response.ok) {
+            const clone = response.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(request, clone));
+          }
+          return response;
+        })
+        .catch(() => cached);
+
+      return cached || networkFetch;
+    })
+  );
+});

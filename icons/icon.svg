@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0f766e"/>
+      <stop offset="100%" stop-color="#0d9488"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#fef3c7"/>
+      <stop offset="100%" stop-color="#fde68a"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#bg)"/>
+  <!-- Subtle radial highlight -->
+  <circle cx="150" cy="120" r="190" fill="#ffffff" fill-opacity="0.08"/>
+  <!-- House silhouette -->
+  <path d="M256 106 L108 228 C99 235 104 250 116 250 L144 250 L144 378 C144 394 157 406 173 406 L339 406 C355 406 368 394 368 378 L368 250 L396 250 C408 250 413 235 404 228 Z" fill="#ffffff" fill-opacity="0.96"/>
+  <!-- Shopping / Check badge inside house -->
+  <rect x="200" y="236" width="112" height="118" rx="22" fill="#0f766e" fill-opacity="0.12"/>
+  <path d="M214 294 L244 324 L302 262" fill="none" stroke="#0f766e" stroke-width="24" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- Warm coin / CLP badge -->
+  <circle cx="352" cy="158" r="44" fill="url(#accent)" stroke="#0f766e" stroke-width="10"/>
+  <text x="352" y="174" text-anchor="middle" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-weight="800" font-size="44" fill="#0f766e">$</text>
+</svg>
