@@ -185,6 +185,17 @@ begin
 end;
 $$;
 
+-- Marca en la transacción que el hogar se está eliminando para permitir la cascada en household_members
+create or replace function public.mark_household_deleting()
+returns trigger
+language plpgsql
+as $$
+begin
+  perform set_config('mi_hogar.deleting_household', old.id::text, true);
+  return old;
+end;
+$$;
+
 -- Protege al último administrador de ser degradado o eliminado por error
 create or replace function public.prevent_last_admin_removal()
 returns trigger
@@ -193,6 +204,11 @@ as $$
 declare
   remaining_admins integer;
 begin
+  if tg_op = 'DELETE'
+     and current_setting('mi_hogar.deleting_household', true) = old.household_id::text then
+    return old;
+  end if;
+
   if (tg_op = 'DELETE' and old.role = 'admin')
      or (tg_op = 'UPDATE' and old.role = 'admin' and new.role <> 'admin') then
     select count(*) into remaining_admins
@@ -217,6 +233,11 @@ drop trigger if exists trg_households_updated on public.households;
 create trigger trg_households_updated
   before update on public.households
   for each row execute function public.touch_updated_at();
+
+drop trigger if exists trg_households_before_delete on public.households;
+create trigger trg_households_before_delete
+  before delete on public.households
+  for each row execute function public.mark_household_deleting();
 
 drop trigger if exists trg_members_updated on public.household_members;
 create trigger trg_members_updated

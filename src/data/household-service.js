@@ -59,10 +59,17 @@ export class HouseholdService {
   }
 
   async deleteHousehold(householdId) {
-    await this.client.rest(
+    const rows = await this.client.rest(
       `/households?id=eq.${encodeURIComponent(householdId)}`,
-      { method: 'DELETE' }
+      {
+        method: 'DELETE',
+        headers: { Prefer: 'return=representation' },
+      }
     );
+    if (!Array.isArray(rows) || rows.length === 0) {
+      throw new Error('No tienes permisos para eliminar este hogar o ya no existe.');
+    }
+    return rows[0];
   }
 
   async listMembers(householdId) {

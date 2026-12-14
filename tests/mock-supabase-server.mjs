@@ -443,6 +443,7 @@ export function startMockSupabaseServer({ emailConfigured = false } = {}) {
 
       if (req.method === 'DELETE') {
         const targets = applyQueryFilters(db[table], u.searchParams);
+        const deletedRows = [];
         for (const row of targets) {
           if (table === 'households') {
             if (!isAdmin(user.id, row.id)) {
@@ -467,8 +468,25 @@ export function startMockSupabaseServer({ emailConfigured = false } = {}) {
           const idx = db[table].findIndex((r) => r.id === row.id);
           if (idx >= 0) {
             db[table].splice(idx, 1);
+            deletedRows.push(row);
+            if (table === 'households') {
+              for (const childTable of [
+                'household_members',
+                'household_invitations',
+                'shopping_lists',
+                'budgets',
+                'products',
+                'monthly_history',
+              ]) {
+                db[childTable] = db[childTable].filter((r) => r.household_id !== row.id);
+              }
+            }
             broadcastRealtime(table, 'DELETE', null, row);
           }
+        }
+        const prefer = String(req.headers.prefer || '');
+        if (prefer.includes('return=representation')) {
+          return json(200, deletedRows);
         }
         return json(204, null);
       }
