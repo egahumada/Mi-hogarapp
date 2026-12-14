@@ -3,6 +3,9 @@ import { HouseholdService } from './data/household-service.js';
 import { MiHogarRepository } from './data/repository.js';
 import { loadDemoData } from './data/seed.js';
 import { SupabaseClient } from './data/supabase-client.js';
+import { SupabaseCloudStore } from './data/supabase-cloud-store.js';
+import { SupabaseRealtimeClient } from './data/supabase-realtime.js';
+import { SyncEngine } from './data/sync-engine.js';
 import { calculateMonthSummary } from './domain/calculations.js';
 import { PRODUCT_STATUS } from './domain/constants.js';
 import { openAuthModal, openSupabaseConfigModal } from './ui/auth-modals.js';
@@ -33,6 +36,22 @@ const supabase = new SupabaseClient({
   anonKey: initialSupabaseConfig.SUPABASE_ANON_KEY,
 });
 const householdService = new HouseholdService(supabase);
+const cloudStore = new SupabaseCloudStore(supabase);
+const realtimeClient = new SupabaseRealtimeClient(supabase);
+const syncEngine = new SyncEngine({
+  repository,
+  cloudStore,
+  realtimeClient,
+  onRemoteUpdate: async () => {
+    await hydrateFromStorage();
+    render();
+  },
+  onStatusChange: ({ status, error }) => {
+    state.syncStatus = status;
+    state.syncError = error || null;
+    updateChrome();
+  },
+});
 
 const ACTIVE_HOUSEHOLD_KEY = 'mi_hogar_active_household_id';
 
@@ -53,6 +72,8 @@ const state = {
   householdInvitations: [],
   myPendingInvitations: [],
   pendingInviteToken: null,
+  syncStatus: 'idle',
+  syncError: null,
   filters: {
     search: '',
     status: 'all',
@@ -117,8 +138,24 @@ async function loadHouseholdContext() {
   }
 }
 
+async function activateHouseholdSync() {
+  if (state.authUser && state.activeHousehold) {
+    repository.setHouseholdScope(state.activeHousehold.id);
+    syncEngine.start(state.activeHousehold.id);
+    try {
+      await syncEngine.pullHousehold(state.activeHousehold.id);
+    } catch {
+      // Si falla la red, continuamos usando el caché local del hogar en IndexedDB
+    }
+  } else {
+    syncEngine.stop();
+    repository.setHouseholdScope(null);
+  }
+  await hydrateFromStorage();
+}
+
 async function hydrateFromStorage() {
-  const data = await repository.bootstrap();
+  const data = await repository.bootstrap(state.activeHousehold?.id || null);
   state.settings = data.settings;
   state.months = data.months;
   state.activeMonth = data.activeMonth;
@@ -137,7 +174,15 @@ function updateChrome() {
   }
   if (subtitleEl && state.activeMonth) {
     if (state.activeHousehold) {
-      subtitleEl.textContent = `Hogar: ${state.activeHousehold.name}`;
+      const syncTag =
+        state.syncStatus === 'syncing'
+          ? ' · Sincronizando...'
+          : state.syncStatus === 'offline'
+          ? ' · Sin conexión'
+          : state.syncStatus === 'error'
+          ? ' · Error de sync'
+          : ' · Sincronizado';
+      subtitleEl.textContent = `${state.activeHousehold.name}${syncTag}`;
     } else if (state.activeMonth.status === 'closed') {
       subtitleEl.textContent = 'Mes cerrado (solo lectura o reabrir)';
     } else {
@@ -492,6 +537,7 @@ const actions = {
         const { user } = await supabase.signInWithPassword({ email, password });
         state.authUser = user;
         await loadHouseholdContext();
+        await activateHouseholdSync();
         render();
         showToast(`Sesión iniciada: ${user.email}`);
         if (state.pendingInviteToken) {
@@ -505,6 +551,7 @@ const actions = {
         if (res.session?.user) {
           state.authUser = res.session.user;
           await loadHouseholdContext();
+          await activateHouseholdSync();
           render();
           showToast(`Cuenta creada: ${res.session.user.email}`);
           if (state.pendingInviteToken) {
@@ -530,6 +577,7 @@ const actions = {
     state.householdMembers = [];
     state.householdInvitations = [];
     state.myPendingInvitations = [];
+    await activateHouseholdSync();
     render();
     showToast('Sesión cerrada (tus datos locales se conservan)');
   },
@@ -564,6 +612,7 @@ const actions = {
           localStorage.setItem(ACTIVE_HOUSEHOLD_KEY, created.id);
         }
         await loadHouseholdContext();
+        await activateHouseholdSync();
         render();
         showToast(`Hogar creado: ${created.name}`);
       },
@@ -591,6 +640,7 @@ const actions = {
       localStorage.setItem(ACTIVE_HOUSEHOLD_KEY, joined.id);
     }
     await loadHouseholdContext();
+    await activateHouseholdSync();
     render();
     showToast(`Te uniste a ${joined.name}`);
   },
@@ -600,6 +650,7 @@ const actions = {
       localStorage.setItem(ACTIVE_HOUSEHOLD_KEY, householdId);
     }
     await loadHouseholdContext();
+    await activateHouseholdSync();
     render();
     if (state.activeHousehold) {
       showToast(`Hogar activo: ${state.activeHousehold.name}`);
@@ -714,8 +765,8 @@ async function boot() {
   });
 
   try {
-    await hydrateFromStorage();
     await loadHouseholdContext();
+    await activateHouseholdSync();
     render();
     registerServiceWorker();
 

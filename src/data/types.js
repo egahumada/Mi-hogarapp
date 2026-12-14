@@ -21,6 +21,8 @@ export function generateId() {
 
 export function createMonthRecord({
   id = generateId(),
+  householdId = null,
+  budgetId = null,
   monthKey = getCurrentMonthKey(),
   budget = 0,
   categoryBudgets = createEmptyCategoryBudgets(),
@@ -39,6 +41,8 @@ export function createMonthRecord({
 
   return {
     id,
+    householdId: householdId || null,
+    budgetId: budgetId || generateId(),
     monthKey: safeKey,
     label: formatMonthLabel(safeKey),
     budget: sanitizeCLP(budget),
@@ -54,6 +58,7 @@ export function createMonthRecord({
 
 export function createProductRecord({
   id = generateId(),
+  householdId = null,
   monthId,
   name,
   category = 'despensa',
@@ -63,7 +68,10 @@ export function createProductRecord({
   actualPrice = null,
   status = PRODUCT_STATUS.PENDING,
   notes = '',
+  version = 1,
   userId = null,
+  updatedBy = null,
+  purchasedBy = null,
   createdAt = new Date().toISOString(),
   updatedAt = new Date().toISOString(),
   purchasedAt = null,
@@ -80,6 +88,7 @@ export function createProductRecord({
 
   return {
     id,
+    householdId: householdId || null,
     monthId,
     name: cleanName,
     category: safeCategory,
@@ -92,7 +101,10 @@ export function createProductRecord({
         : sanitizeCLP(actualPrice),
     status: isPurchased ? PRODUCT_STATUS.PURCHASED : PRODUCT_STATUS.PENDING,
     notes: String(notes ?? '').trim(),
+    version: Number(version) || 1,
     userId,
+    updatedBy,
+    purchasedBy: isPurchased ? purchasedBy : null,
     createdAt,
     updatedAt,
     purchasedAt: isPurchased ? purchasedAt || new Date().toISOString() : null,
@@ -107,6 +119,7 @@ export function createHistorySnapshot({
 } = {}) {
   return {
     id: id || month.id,
+    householdId: month.householdId || null,
     monthId: month.id,
     monthKey: month.monthKey,
     label: month.label,

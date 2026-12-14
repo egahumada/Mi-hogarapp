@@ -13,17 +13,42 @@ import { getCurrentMonthKey, getPreviousMonthKey } from '../domain/dates.js';
 export class MiHogarRepository {
   constructor(adapter = new IndexedDBAdapter()) {
     this.adapter = adapter;
+    this.householdId = null; // null = modo local Etapa 1; UUID = hogar compartido Etapa 2
+    this.mutationListeners = new Set();
   }
 
   get storageName() {
-    return this.adapter.adapterName;
+    return this.householdId
+      ? `${this.adapter.adapterName} + Supabase`
+      : this.adapter.adapterName;
+  }
+
+  setHouseholdScope(householdId = null) {
+    this.householdId = householdId || null;
+  }
+
+  onLocalMutation(listener) {
+    this.mutationListeners.add(listener);
+    return () => this.mutationListeners.delete(listener);
+  }
+
+  async _emitMutation(event) {
+    if (!this.householdId) return;
+    for (const cb of this.mutationListeners) {
+      await cb({ ...event, householdId: this.householdId });
+    }
   }
 
   async init() {
     await this.adapter.init();
   }
 
-  async bootstrap() {
+  _scopeKey(householdId = this.householdId) {
+    return householdId || 'local';
+  }
+
+  async bootstrap(householdId = this.householdId) {
+    this.householdId = householdId || null;
     await this.init();
     let settings = await this.adapter.getSettings();
     if (!settings) {
@@ -31,31 +56,54 @@ export class MiHogarRepository {
       await this.adapter.saveSettings(settings);
     }
 
-    let months = await this.adapter.getMonths();
+    const scopeKey = this._scopeKey(this.householdId);
+    const activeByScope = { ...(settings.activeMonthByScope || {}) };
+    if (settings.activeMonthId && !activeByScope.local) {
+      activeByScope.local = settings.activeMonthId;
+    }
+
+    let months = await this.adapter.getMonths(this.householdId);
     if (months.length === 0) {
       const currentMonth = createMonthRecord({
+        householdId: this.householdId,
         monthKey: getCurrentMonthKey(),
         budget: 0,
         categoryBudgets: createEmptyCategoryBudgets(),
       });
       await this.adapter.saveMonth(currentMonth);
+      await this._emitMutation({
+        entityType: 'shopping_list',
+        action: 'upsert',
+        entityId: currentMonth.id,
+        payload: currentMonth,
+      });
+      await this._emitMutation({
+        entityType: 'budget',
+        action: 'upsert',
+        entityId: currentMonth.id,
+        payload: currentMonth,
+      });
       months = [currentMonth];
-      settings = { ...settings, activeMonthId: currentMonth.id, updatedAt: new Date().toISOString() };
-      await this.adapter.saveSettings(settings);
     }
 
-    const activeMonth =
-      months.find((m) => m.id === settings.activeMonthId) || months[0];
+    const preferredId = activeByScope[scopeKey] || (scopeKey === 'local' ? settings.activeMonthId : null);
+    const activeMonth = months.find((m) => m.id === preferredId) || months[0];
 
-    if (settings.activeMonthId !== activeMonth.id) {
-      settings = { ...settings, activeMonthId: activeMonth.id, updatedAt: new Date().toISOString() };
+    if (activeByScope[scopeKey] !== activeMonth.id || (scopeKey === 'local' && settings.activeMonthId !== activeMonth.id)) {
+      activeByScope[scopeKey] = activeMonth.id;
+      settings = {
+        ...settings,
+        activeMonthId: scopeKey === 'local' ? activeMonth.id : settings.activeMonthId,
+        activeMonthByScope: activeByScope,
+        updatedAt: new Date().toISOString(),
+      };
       await this.adapter.saveSettings(settings);
     }
 
     const [products, allProducts, snapshots] = await Promise.all([
       this.adapter.getProductsByMonth(activeMonth.id),
-      this.adapter.getAllProducts(),
-      this.adapter.getSnapshots(),
+      this.adapter.getAllProducts(this.householdId),
+      this.adapter.getSnapshots(this.householdId),
     ]);
 
     return {
@@ -74,9 +122,13 @@ export class MiHogarRepository {
       throw new Error('La lista mensual seleccionada no existe.');
     }
     const currentSettings = (await this.adapter.getSettings()) || createDefaultSettings();
+    const scopeKey = this._scopeKey(month.householdId || this.householdId);
+    const activeByScope = { ...(currentSettings.activeMonthByScope || {}), [scopeKey]: month.id };
+
     const updated = {
       ...currentSettings,
-      activeMonthId: month.id,
+      activeMonthId: scopeKey === 'local' ? month.id : currentSettings.activeMonthId,
+      activeMonthByScope: activeByScope,
       updatedAt: new Date().toISOString(),
     };
     await this.adapter.saveSettings(updated);
@@ -88,15 +140,15 @@ export class MiHogarRepository {
   }
 
   async getAllProducts() {
-    return this.adapter.getAllProducts();
+    return this.adapter.getAllProducts(this.householdId);
   }
 
   async getMonths() {
-    return this.adapter.getMonths();
+    return this.adapter.getMonths(this.householdId);
   }
 
   async getSnapshots() {
-    return this.adapter.getSnapshots();
+    return this.adapter.getSnapshots(this.householdId);
   }
 
   async updateSettings(patch) {
@@ -120,7 +172,7 @@ export class MiHogarRepository {
     useActualAsEstimated = true,
     activate = true,
   }) {
-    const months = await this.adapter.getMonths();
+    const months = await this.adapter.getMonths(this.householdId);
     const existing = months.find((m) => m.monthKey === monthKey);
     if (existing) {
       throw new Error(`Ya existe una lista mensual para ${existing.label}.`);
@@ -135,11 +187,24 @@ export class MiHogarRepository {
     }
 
     const newMonth = createMonthRecord({
+      householdId: this.householdId,
       monthKey,
       budget,
       categoryBudgets: inheritedCategoryBudgets || createEmptyCategoryBudgets(),
     });
     await this.adapter.saveMonth(newMonth);
+    await this._emitMutation({
+      entityType: 'shopping_list',
+      action: 'upsert',
+      entityId: newMonth.id,
+      payload: newMonth,
+    });
+    await this._emitMutation({
+      entityType: 'budget',
+      action: 'upsert',
+      entityId: newMonth.id,
+      payload: newMonth,
+    });
 
     let copiedCount = 0;
     if (copyFromMonthId) {
@@ -161,12 +226,11 @@ export class MiHogarRepository {
   }
 
   async findPreviousMonth(referenceMonthKey) {
-    const months = await this.adapter.getMonths();
+    const months = await this.adapter.getMonths(this.householdId);
     const exactPrevKey = getPreviousMonthKey(referenceMonthKey);
     const exact = months.find((m) => m.monthKey === exactPrevKey);
     if (exact) return exact;
 
-    // Fallback: most recent month strictly older than referenceMonthKey
     return months.find((m) => m.monthKey < referenceMonthKey) || null;
   }
 
@@ -215,6 +279,7 @@ export class MiHogarRepository {
 
       toCreate.push(
         createProductRecord({
+          householdId: this.householdId,
           monthId: targetMonthId,
           name: src.name,
           category: src.category,
@@ -233,6 +298,14 @@ export class MiHogarRepository {
 
     if (toCreate.length > 0) {
       await this.adapter.saveProductsBulk(toCreate);
+      for (const item of toCreate) {
+        await this._emitMutation({
+          entityType: 'product',
+          action: 'upsert',
+          entityId: item.id,
+          payload: item,
+        });
+      }
     }
 
     return {
@@ -262,15 +335,38 @@ export class MiHogarRepository {
     };
 
     await this.adapter.saveMonth(updated);
+    await this._emitMutation({
+      entityType: 'budget',
+      action: 'upsert',
+      entityId: updated.id,
+      payload: updated,
+      baseUpdatedAt: month.updatedAt,
+    });
+    if (notes !== undefined) {
+      await this._emitMutation({
+        entityType: 'shopping_list',
+        action: 'upsert',
+        entityId: updated.id,
+        payload: updated,
+        baseUpdatedAt: month.updatedAt,
+      });
+    }
     return updated;
   }
 
   async addProduct(input) {
     const product = createProductRecord({
       ...input,
+      householdId: input.householdId ?? this.householdId,
       status: input.status || PRODUCT_STATUS.PENDING,
     });
     await this.adapter.saveProduct(product);
+    await this._emitMutation({
+      entityType: 'product',
+      action: 'upsert',
+      entityId: product.id,
+      payload: product,
+    });
     return product;
   }
 
@@ -285,8 +381,10 @@ export class MiHogarRepository {
       ...existing,
       ...patch,
       id: existing.id,
+      householdId: existing.householdId ?? this.householdId,
       monthId: existing.monthId,
       createdAt: existing.createdAt,
+      version: existing.version || 1,
       quantity: patch.quantity !== undefined ? parseQuantity(patch.quantity) : existing.quantity,
       estimatedPrice:
         patch.estimatedPrice !== undefined
@@ -303,13 +401,17 @@ export class MiHogarRepository {
     });
 
     await this.adapter.saveProduct(updated);
+    await this._emitMutation({
+      entityType: 'product',
+      action: 'upsert',
+      entityId: updated.id,
+      payload: updated,
+      baseUpdatedAt: existing.updatedAt,
+      baseVersion: existing.version || 1,
+    });
     return updated;
   }
 
-  /**
-   * Marca un producto como comprado con un precio real único.
-   * Idempotente: actualiza el registro del producto en lugar de crear gastos separados.
-   */
   async markProductPurchased(productId, actualPrice) {
     const existing = await this.adapter.getProductById(productId);
     if (!existing) throw new Error('Producto no encontrado.');
@@ -328,12 +430,17 @@ export class MiHogarRepository {
     };
 
     await this.adapter.saveProduct(updated);
+    await this._emitMutation({
+      entityType: 'product',
+      action: 'upsert',
+      entityId: updated.id,
+      payload: updated,
+      baseUpdatedAt: existing.updatedAt,
+      baseVersion: existing.version || 1,
+    });
     return updated;
   }
 
-  /**
-   * Revierte un producto a pendiente y limpia el precio real para evitar conteos residuales.
-   */
   async markProductPending(productId) {
     const existing = await this.adapter.getProductById(productId);
     if (!existing) throw new Error('Producto no encontrado.');
@@ -347,11 +454,29 @@ export class MiHogarRepository {
     };
 
     await this.adapter.saveProduct(updated);
+    await this._emitMutation({
+      entityType: 'product',
+      action: 'upsert',
+      entityId: updated.id,
+      payload: updated,
+      baseUpdatedAt: existing.updatedAt,
+      baseVersion: existing.version || 1,
+    });
     return updated;
   }
 
   async deleteProduct(productId) {
+    const existing = await this.adapter.getProductById(productId);
     await this.adapter.deleteProduct(productId);
+    if (existing) {
+      await this._emitMutation({
+        entityType: 'product',
+        action: 'delete',
+        entityId: productId,
+        payload: { id: productId, monthId: existing.monthId },
+        baseUpdatedAt: existing.updatedAt,
+      });
+    }
   }
 
   async saveMonthSnapshot(monthId, { closeMonth = false } = {}) {
@@ -370,6 +495,12 @@ export class MiHogarRepository {
         updatedAt: new Date().toISOString(),
       };
       await this.adapter.saveMonth(updatedMonth);
+      await this._emitMutation({
+        entityType: 'shopping_list',
+        action: 'upsert',
+        entityId: updatedMonth.id,
+        payload: updatedMonth,
+      });
     }
 
     const snapshot = createHistorySnapshot({
@@ -378,6 +509,12 @@ export class MiHogarRepository {
       savedAt: new Date().toISOString(),
     });
     await this.adapter.saveSnapshot(snapshot);
+    await this._emitMutation({
+      entityType: 'monthly_history',
+      action: 'upsert',
+      entityId: snapshot.id,
+      payload: snapshot,
+    });
     return { month: updatedMonth, snapshot, summary };
   }
 
@@ -392,16 +529,22 @@ export class MiHogarRepository {
       updatedAt: new Date().toISOString(),
     };
     await this.adapter.saveMonth(updated);
+    await this._emitMutation({
+      entityType: 'shopping_list',
+      action: 'upsert',
+      entityId: updated.id,
+      payload: updated,
+    });
     return updated;
   }
 
   async deleteMonth(monthId) {
-    const months = await this.adapter.getMonths();
+    const months = await this.adapter.getMonths(this.householdId);
     if (months.length <= 1) {
       throw new Error('Debe existir al menos una lista mensual.');
     }
     await this.adapter.deleteMonth(monthId);
-    const remaining = await this.adapter.getMonths();
+    const remaining = await this.adapter.getMonths(this.householdId);
     const settings = await this.adapter.getSettings();
     if (settings?.activeMonthId === monthId && remaining[0]) {
       await this.setActiveMonth(remaining[0].id);
@@ -417,11 +560,11 @@ export class MiHogarRepository {
       throw new Error('El archivo de respaldo no tiene un formato válido de Mi Hogar.');
     }
     await this.adapter.importAll(payload);
-    return this.bootstrap();
+    return this.bootstrap(this.householdId);
   }
 
   async resetAllData() {
     await this.adapter.clearAll();
-    return this.bootstrap();
+    return this.bootstrap(this.householdId);
   }
 }

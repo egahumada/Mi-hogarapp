@@ -1,4 +1,4 @@
-const CACHE_NAME = 'mi-hogar-v2.0.0-p2';
+const CACHE_NAME = 'mi-hogar-v2.0.0-p3';
 
 const APP_SHELL_ASSETS = [
   './',
@@ -21,6 +21,9 @@ const APP_SHELL_ASSETS = [
   './src/data/indexeddb-adapter.js',
   './src/data/supabase-client.js',
   './src/data/household-service.js',
+  './src/data/supabase-cloud-store.js',
+  './src/data/supabase-realtime.js',
+  './src/data/sync-engine.js',
   './src/data/supabase-adapter.stub.js',
   './src/data/repository.js',
   './src/data/seed.js',

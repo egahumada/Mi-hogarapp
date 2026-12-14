@@ -2,13 +2,15 @@ import { StorageAdapter } from './storage-adapter.js';
 import { compareMonthKeysDesc } from '../domain/dates.js';
 
 const DB_NAME = 'mi_hogar_db';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 
 const STORES = {
   MONTHS: 'months',
   PRODUCTS: 'products',
   SNAPSHOTS: 'snapshots',
   SETTINGS: 'settings',
+  SYNC_QUEUE: 'sync_queue',
+  SYNC_META: 'sync_meta',
 };
 
 function requestToPromise(request) {
@@ -26,6 +28,12 @@ function transactionDone(tx) {
   });
 }
 
+function matchesScope(record, scopeId) {
+  const recScope = record?.householdId || null;
+  const targetScope = scopeId || null;
+  return recScope === targetScope;
+}
+
 export class IndexedDBAdapter extends StorageAdapter {
   constructor(dbName = DB_NAME) {
     super();
@@ -34,7 +42,7 @@ export class IndexedDBAdapter extends StorageAdapter {
   }
 
   get adapterName() {
-    return 'IndexedDB (Local)';
+    return 'IndexedDB (Local + Offline)';
   }
 
   async init() {
@@ -48,25 +56,60 @@ export class IndexedDBAdapter extends StorageAdapter {
 
       request.onupgradeneeded = (event) => {
         const db = event.target.result;
+        const tx = event.target.transaction;
 
         if (!db.objectStoreNames.contains(STORES.MONTHS)) {
           const monthStore = db.createObjectStore(STORES.MONTHS, { keyPath: 'id' });
-          monthStore.createIndex('by_monthKey', 'monthKey', { unique: true });
+          monthStore.createIndex('by_monthKey', 'monthKey', { unique: false });
+          monthStore.createIndex('by_householdId', 'householdId', { unique: false });
+        } else if (event.oldVersion < 2) {
+          const monthStore = tx.objectStore(STORES.MONTHS);
+          // Permitir el mismo monthKey en distintos hogares (Etapa 2)
+          if (monthStore.indexNames.contains('by_monthKey')) {
+            monthStore.deleteIndex('by_monthKey');
+          }
+          monthStore.createIndex('by_monthKey', 'monthKey', { unique: false });
+          if (!monthStore.indexNames.contains('by_householdId')) {
+            monthStore.createIndex('by_householdId', 'householdId', { unique: false });
+          }
         }
 
         if (!db.objectStoreNames.contains(STORES.PRODUCTS)) {
           const productStore = db.createObjectStore(STORES.PRODUCTS, { keyPath: 'id' });
           productStore.createIndex('by_monthId', 'monthId', { unique: false });
           productStore.createIndex('by_category', 'category', { unique: false });
+          productStore.createIndex('by_householdId', 'householdId', { unique: false });
+        } else if (event.oldVersion < 2) {
+          const productStore = tx.objectStore(STORES.PRODUCTS);
+          if (!productStore.indexNames.contains('by_householdId')) {
+            productStore.createIndex('by_householdId', 'householdId', { unique: false });
+          }
         }
 
         if (!db.objectStoreNames.contains(STORES.SNAPSHOTS)) {
           const snapStore = db.createObjectStore(STORES.SNAPSHOTS, { keyPath: 'id' });
           snapStore.createIndex('by_monthId', 'monthId', { unique: true });
+          snapStore.createIndex('by_householdId', 'householdId', { unique: false });
+        } else if (event.oldVersion < 2) {
+          const snapStore = tx.objectStore(STORES.SNAPSHOTS);
+          if (!snapStore.indexNames.contains('by_householdId')) {
+            snapStore.createIndex('by_householdId', 'householdId', { unique: false });
+          }
         }
 
         if (!db.objectStoreNames.contains(STORES.SETTINGS)) {
           db.createObjectStore(STORES.SETTINGS, { keyPath: 'key' });
+        }
+
+        if (!db.objectStoreNames.contains(STORES.SYNC_QUEUE)) {
+          const qStore = db.createObjectStore(STORES.SYNC_QUEUE, { keyPath: 'opId' });
+          qStore.createIndex('by_entityKey', 'entityKey', { unique: false });
+          qStore.createIndex('by_householdId', 'householdId', { unique: false });
+          qStore.createIndex('by_createdAt', 'createdAt', { unique: false });
+        }
+
+        if (!db.objectStoreNames.contains(STORES.SYNC_META)) {
+          db.createObjectStore(STORES.SYNC_META, { keyPath: 'key' });
         }
       };
 
@@ -83,7 +126,15 @@ export class IndexedDBAdapter extends StorageAdapter {
     return { tx, store: tx.objectStore(storeName) };
   }
 
-  async getMonths() {
+  async getMonths(householdId = null) {
+    const { store } = await this._store(STORES.MONTHS, 'readonly');
+    const items = await requestToPromise(store.getAll());
+    return items
+      .filter((m) => matchesScope(m, householdId))
+      .sort((a, b) => compareMonthKeysDesc(a.monthKey, b.monthKey));
+  }
+
+  async getAllMonthsRaw() {
     const { store } = await this._store(STORES.MONTHS, 'readonly');
     const items = await requestToPromise(store.getAll());
     return items.sort((a, b) => compareMonthKeysDesc(a.monthKey, b.monthKey));
@@ -131,7 +182,13 @@ export class IndexedDBAdapter extends StorageAdapter {
     return items.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
   }
 
-  async getAllProducts() {
+  async getAllProducts(householdId = null) {
+    const { store } = await this._store(STORES.PRODUCTS, 'readonly');
+    const items = await requestToPromise(store.getAll());
+    return items.filter((p) => matchesScope(p, householdId));
+  }
+
+  async getAllProductsRaw() {
     const { store } = await this._store(STORES.PRODUCTS, 'readonly');
     return requestToPromise(store.getAll());
   }
@@ -164,7 +221,15 @@ export class IndexedDBAdapter extends StorageAdapter {
     await transactionDone(tx);
   }
 
-  async getSnapshots() {
+  async getSnapshots(householdId = null) {
+    const { store } = await this._store(STORES.SNAPSHOTS, 'readonly');
+    const items = await requestToPromise(store.getAll());
+    return items
+      .filter((s) => matchesScope(s, householdId))
+      .sort((a, b) => compareMonthKeysDesc(a.monthKey, b.monthKey));
+  }
+
+  async getAllSnapshotsRaw() {
     const { store } = await this._store(STORES.SNAPSHOTS, 'readonly');
     const items = await requestToPromise(store.getAll());
     return items.sort((a, b) => compareMonthKeysDesc(a.monthKey, b.monthKey));
@@ -189,15 +254,84 @@ export class IndexedDBAdapter extends StorageAdapter {
     return settings;
   }
 
+  /**
+   * Reemplaza el caché local de un hogar específico sin tocar datos locales ('local') ni otros hogares.
+   */
+  async replaceHouseholdCache(householdId, { months = [], products = [], snapshots = [] }) {
+    if (!householdId) return;
+    const db = await this.init();
+    const tx = db.transaction([STORES.MONTHS, STORES.PRODUCTS, STORES.SNAPSHOTS], 'readwrite');
+
+    const monthStore = tx.objectStore(STORES.MONTHS);
+    const productStore = tx.objectStore(STORES.PRODUCTS);
+    const snapStore = tx.objectStore(STORES.SNAPSHOTS);
+
+    const [allM, allP, allS] = await Promise.all([
+      requestToPromise(monthStore.getAll()),
+      requestToPromise(productStore.getAll()),
+      requestToPromise(snapStore.getAll()),
+    ]);
+
+    for (const m of allM) {
+      if (m.householdId === householdId) monthStore.delete(m.id);
+    }
+    for (const p of allP) {
+      if (p.householdId === householdId) productStore.delete(p.id);
+    }
+    for (const s of allS) {
+      if (s.householdId === householdId) snapStore.delete(s.id);
+    }
+
+    for (const m of months) monthStore.put({ ...m, householdId });
+    for (const p of products) productStore.put({ ...p, householdId });
+    for (const s of snapshots) snapStore.put({ ...s, householdId });
+
+    await transactionDone(tx);
+  }
+
+  // ---- Sync Queue (Fase 4 ready) ----
+  async getSyncQueue(householdId = null) {
+    const { store } = await this._store(STORES.SYNC_QUEUE, 'readonly');
+    const items = await requestToPromise(store.getAll());
+    const filtered = householdId
+      ? items.filter((op) => op.householdId === householdId)
+      : items;
+    return filtered.sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)));
+  }
+
+  async putSyncOp(op) {
+    const { tx, store } = await this._store(STORES.SYNC_QUEUE, 'readwrite');
+    store.put(op);
+    await transactionDone(tx);
+    return op;
+  }
+
+  async deleteSyncOp(opId) {
+    const { tx, store } = await this._store(STORES.SYNC_QUEUE, 'readwrite');
+    store.delete(opId);
+    await transactionDone(tx);
+  }
+
+  async getSyncMeta(key) {
+    const { store } = await this._store(STORES.SYNC_META, 'readonly');
+    return (await requestToPromise(store.get(key))) || null;
+  }
+
+  async putSyncMeta(key, value) {
+    const { tx, store } = await this._store(STORES.SYNC_META, 'readwrite');
+    store.put({ key, value, updatedAt: new Date().toISOString() });
+    await transactionDone(tx);
+  }
+
   async exportAll() {
     const [months, products, snapshots, settings] = await Promise.all([
-      this.getMonths(),
-      this.getAllProducts(),
-      this.getSnapshots(),
+      this.getAllMonthsRaw(),
+      this.getAllProductsRaw(),
+      this.getAllSnapshotsRaw(),
       this.getSettings(),
     ]);
     return {
-      schemaVersion: 1,
+      schemaVersion: 2,
       exportedAt: new Date().toISOString(),
       months,
       products,
@@ -236,13 +370,22 @@ export class IndexedDBAdapter extends StorageAdapter {
   async clearAll() {
     const db = await this.init();
     const tx = db.transaction(
-      [STORES.MONTHS, STORES.PRODUCTS, STORES.SNAPSHOTS, STORES.SETTINGS],
+      [
+        STORES.MONTHS,
+        STORES.PRODUCTS,
+        STORES.SNAPSHOTS,
+        STORES.SETTINGS,
+        STORES.SYNC_QUEUE,
+        STORES.SYNC_META,
+      ],
       'readwrite'
     );
     tx.objectStore(STORES.MONTHS).clear();
     tx.objectStore(STORES.PRODUCTS).clear();
     tx.objectStore(STORES.SNAPSHOTS).clear();
     tx.objectStore(STORES.SETTINGS).clear();
+    tx.objectStore(STORES.SYNC_QUEUE).clear();
+    tx.objectStore(STORES.SYNC_META).clear();
     await transactionDone(tx);
   }
 }
