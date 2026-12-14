@@ -1,10 +1,16 @@
 import { getSupabaseConfig, saveRuntimeSupabaseConfig } from './config.js';
+import { HouseholdService } from './data/household-service.js';
 import { MiHogarRepository } from './data/repository.js';
 import { loadDemoData } from './data/seed.js';
 import { SupabaseClient } from './data/supabase-client.js';
 import { calculateMonthSummary } from './domain/calculations.js';
 import { PRODUCT_STATUS } from './domain/constants.js';
 import { openAuthModal, openSupabaseConfigModal } from './ui/auth-modals.js';
+import {
+  openAcceptInviteModal,
+  openCreateHouseholdModal,
+  openHouseholdManagementModal,
+} from './ui/household-modals.js';
 import {
   openConfirmModal,
   openCopyMonthModal,
@@ -26,6 +32,9 @@ const supabase = new SupabaseClient({
   url: initialSupabaseConfig.SUPABASE_URL,
   anonKey: initialSupabaseConfig.SUPABASE_ANON_KEY,
 });
+const householdService = new HouseholdService(supabase);
+
+const ACTIVE_HOUSEHOLD_KEY = 'mi_hogar_active_household_id';
 
 const state = {
   tab: 'inicio',
@@ -38,6 +47,12 @@ const state = {
   summary: null,
   supabaseConfig: initialSupabaseConfig,
   authUser: null,
+  households: [],
+  activeHousehold: null,
+  householdMembers: [],
+  householdInvitations: [],
+  myPendingInvitations: [],
+  pendingInviteToken: null,
   filters: {
     search: '',
     status: 'all',
@@ -55,6 +70,50 @@ function applyTheme(theme) {
     root.setAttribute('data-theme', theme);
   } else {
     root.removeAttribute('data-theme');
+  }
+}
+
+async function loadHouseholdContext() {
+  if (!state.authUser || !state.supabaseConfig?.isConfigured) {
+    state.households = [];
+    state.activeHousehold = null;
+    state.householdMembers = [];
+    state.householdInvitations = [];
+    state.myPendingInvitations = [];
+    return;
+  }
+
+  try {
+    const [households, pendingInvs] = await Promise.all([
+      householdService.listMyHouseholds(),
+      householdService.listMyPendingInvitations(),
+    ]);
+
+    state.households = households;
+    state.myPendingInvitations = pendingInvs;
+
+    const savedId =
+      typeof localStorage !== 'undefined' ? localStorage.getItem(ACTIVE_HOUSEHOLD_KEY) : null;
+    state.activeHousehold =
+      households.find((h) => h.id === savedId) || households[0] || null;
+
+    if (state.activeHousehold) {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(ACTIVE_HOUSEHOLD_KEY, state.activeHousehold.id);
+      }
+      const isAdmin = state.activeHousehold.myRole === 'admin';
+      const [members, invitations] = await Promise.all([
+        householdService.listMembers(state.activeHousehold.id),
+        isAdmin ? householdService.listInvitations(state.activeHousehold.id) : Promise.resolve([]),
+      ]);
+      state.householdMembers = members;
+      state.householdInvitations = invitations;
+    } else {
+      state.householdMembers = [];
+      state.householdInvitations = [];
+    }
+  } catch (err) {
+    console.warn('No se pudo cargar contexto del hogar (posiblemente sin conexión):', err);
   }
 }
 
@@ -77,8 +136,13 @@ function updateChrome() {
     monthLabelEl.textContent = state.activeMonth.label;
   }
   if (subtitleEl && state.activeMonth) {
-    subtitleEl.textContent =
-      state.activeMonth.status === 'closed' ? 'Mes cerrado (solo lectura o reabrir)' : 'Control mensual';
+    if (state.activeHousehold) {
+      subtitleEl.textContent = `Hogar: ${state.activeHousehold.name}`;
+    } else if (state.activeMonth.status === 'closed') {
+      subtitleEl.textContent = 'Mes cerrado (solo lectura o reabrir)';
+    } else {
+      subtitleEl.textContent = 'Control mensual';
+    }
   }
 
   const accBtn = document.getElementById('account-header-btn');
@@ -427,15 +491,27 @@ const actions = {
       onSignIn: async ({ email, password }) => {
         const { user } = await supabase.signInWithPassword({ email, password });
         state.authUser = user;
+        await loadHouseholdContext();
         render();
         showToast(`Sesión iniciada: ${user.email}`);
+        if (state.pendingInviteToken) {
+          const tok = state.pendingInviteToken;
+          state.pendingInviteToken = null;
+          setTimeout(() => actions.openAcceptInvite(tok), 120);
+        }
       },
       onSignUp: async ({ email, password, displayName }) => {
         const res = await supabase.signUp({ email, password, displayName });
         if (res.session?.user) {
           state.authUser = res.session.user;
+          await loadHouseholdContext();
           render();
           showToast(`Cuenta creada: ${res.session.user.email}`);
+          if (state.pendingInviteToken) {
+            const tok = state.pendingInviteToken;
+            state.pendingInviteToken = null;
+            setTimeout(() => actions.openAcceptInvite(tok), 120);
+          }
         }
         return res;
       },
@@ -449,8 +525,133 @@ const actions = {
   async signOut() {
     await supabase.signOut();
     state.authUser = null;
+    state.households = [];
+    state.activeHousehold = null;
+    state.householdMembers = [];
+    state.householdInvitations = [];
+    state.myPendingInvitations = [];
     render();
     showToast('Sesión cerrada (tus datos locales se conservan)');
+  },
+
+  async openHouseholdManager() {
+    if (!state.authUser) {
+      actions.openAuth();
+      return;
+    }
+    await loadHouseholdContext();
+    openHouseholdManagementModal({
+      households: state.households,
+      activeHousehold: state.activeHousehold,
+      members: state.householdMembers,
+      invitations: state.householdInvitations,
+      myPendingInvitations: state.myPendingInvitations,
+      currentUser: state.authUser,
+      actions,
+    });
+  },
+
+  openCreateHousehold() {
+    if (!state.authUser) {
+      actions.openAuth();
+      return;
+    }
+    openCreateHouseholdModal({
+      currentUser: state.authUser,
+      onCreate: async ({ name, displayName }) => {
+        const created = await householdService.createHousehold({ name, displayName });
+        if (typeof localStorage !== 'undefined' && created?.id) {
+          localStorage.setItem(ACTIVE_HOUSEHOLD_KEY, created.id);
+        }
+        await loadHouseholdContext();
+        render();
+        showToast(`Hogar creado: ${created.name}`);
+      },
+    });
+  },
+
+  openAcceptInvite(initialToken = '') {
+    if (!state.authUser) {
+      state.pendingInviteToken = initialToken;
+      actions.openAuth();
+      return;
+    }
+    openAcceptInviteModal({
+      initialToken,
+      currentUser: state.authUser,
+      onAccept: async ({ token, displayName }) => {
+        await actions.acceptInvite({ token, displayName });
+      },
+    });
+  },
+
+  async acceptInvite({ token, displayName = '' }) {
+    const joined = await householdService.acceptInvitation({ token, displayName });
+    if (typeof localStorage !== 'undefined' && joined?.id) {
+      localStorage.setItem(ACTIVE_HOUSEHOLD_KEY, joined.id);
+    }
+    await loadHouseholdContext();
+    render();
+    showToast(`Te uniste a ${joined.name}`);
+  },
+
+  async selectHousehold(householdId) {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(ACTIVE_HOUSEHOLD_KEY, householdId);
+    }
+    await loadHouseholdContext();
+    render();
+    if (state.activeHousehold) {
+      showToast(`Hogar activo: ${state.activeHousehold.name}`);
+    }
+  },
+
+  async createHouseholdInvitation({ invitedEmail, role }) {
+    if (!state.activeHousehold) {
+      throw new Error('Primero crea o selecciona un hogar.');
+    }
+    const appUrl = window.location.origin + window.location.pathname;
+    const res = await householdService.createInvitation({
+      householdId: state.activeHousehold.id,
+      invitedEmail,
+      role,
+      appUrl,
+    });
+    await loadHouseholdContext();
+    return res;
+  },
+
+  async revokeHouseholdInvitation(invitationId) {
+    await householdService.revokeInvitation(invitationId);
+    await loadHouseholdContext();
+    actions.openHouseholdManager();
+    showToast('Invitación revocada');
+  },
+
+  async changeMemberRole(memberId, role) {
+    try {
+      await householdService.updateMemberRole(memberId, role);
+      await loadHouseholdContext();
+      actions.openHouseholdManager();
+      showToast('Rol actualizado');
+    } catch (err) {
+      showToast(err.message || 'No se pudo cambiar el rol', { variant: 'error' });
+    }
+  },
+
+  async removeHouseholdMember(memberId) {
+    try {
+      await householdService.removeMember(memberId);
+      await loadHouseholdContext();
+      actions.openHouseholdManager();
+      showToast('Integrante quitado del hogar');
+    } catch (err) {
+      showToast(err.message || 'No se pudo quitar al integrante', { variant: 'error' });
+    }
+  },
+
+  toast(msg) {
+    showToast(msg);
   },
 };
 
@@ -499,6 +700,12 @@ async function registerServiceWorker() {
 
 async function boot() {
   bindGlobalEvents();
+  const params = new URLSearchParams(window.location.search);
+  const urlInvite = params.get('invite');
+  if (urlInvite) {
+    state.pendingInviteToken = urlInvite;
+  }
+
   const restored = supabase.restoreSession();
   state.authUser = restored?.user || null;
 
@@ -508,8 +715,20 @@ async function boot() {
 
   try {
     await hydrateFromStorage();
+    await loadHouseholdContext();
     render();
     registerServiceWorker();
+
+    if (state.pendingInviteToken) {
+      const tok = state.pendingInviteToken;
+      if (state.authUser) {
+        state.pendingInviteToken = null;
+        actions.openAcceptInvite(tok);
+      } else if (state.supabaseConfig?.isConfigured) {
+        showToast('Inicia sesión o crea tu cuenta para aceptar la invitación');
+        actions.openAuth('login');
+      }
+    }
   } catch (err) {
     console.error('Failed to boot Mi Hogar:', err);
     const main = document.getElementById('app-main');

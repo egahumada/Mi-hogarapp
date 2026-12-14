@@ -1,4 +1,4 @@
-const CACHE_NAME = 'mi-hogar-v2.0.0-p1';
+const CACHE_NAME = 'mi-hogar-v2.0.0-p2';
 
 const APP_SHELL_ASSETS = [
   './',
@@ -20,6 +20,7 @@ const APP_SHELL_ASSETS = [
   './src/data/storage-adapter.js',
   './src/data/indexeddb-adapter.js',
   './src/data/supabase-client.js',
+  './src/data/household-service.js',
   './src/data/supabase-adapter.stub.js',
   './src/data/repository.js',
   './src/data/seed.js',
@@ -27,6 +28,7 @@ const APP_SHELL_ASSETS = [
   './src/ui/toast.js',
   './src/ui/modals.js',
   './src/ui/auth-modals.js',
+  './src/ui/household-modals.js',
   './src/ui/views/inicio.js',
   './src/ui/views/compras.js',
   './src/ui/views/presupuesto.js',

@@ -12,6 +12,10 @@ export function renderAjustesView(container, state, actions) {
     isStandalone,
     supabaseConfig,
     authUser,
+    activeHousehold,
+    households,
+    householdMembers,
+    myPendingInvitations,
   } = state;
 
   const isConfigured = Boolean(supabaseConfig?.isConfigured);
@@ -50,6 +54,26 @@ export function renderAjustesView(container, state, actions) {
         <div class="card" style="background:var(--surface-alt); padding:12px; font-size:0.82rem;">
           <div><strong>Correo:</strong> ${escapeHtml(authUser.email)}</div>
           <div style="color:var(--text-muted); margin-top:2px; word-break:break-all;"><strong>ID Auth:</strong> ${escapeHtml(authUser.id)}</div>
+        </div>
+        <div class="card" style="background:var(--surface-alt); padding:12px; display:flex; flex-direction:column; gap:8px;">
+          <div class="section-header">
+            <div>
+              <div style="font-weight:750; font-size:0.92rem;">
+                ${activeHousehold ? escapeHtml(activeHousehold.name) : 'Sin hogar familiar seleccionado'}
+              </div>
+              <div style="font-size:0.78rem; color:var(--text-muted);">
+                ${
+                  activeHousehold
+                    ? `${householdMembers.length} integrante(s) · ${households.length} hogar(es) · Rol: ${activeHousehold.myRole === 'admin' ? 'Administrador' : 'Integrante'}`
+                    : 'Crea un hogar o acepta una invitación para compartir'
+                }
+              </div>
+            </div>
+            ${myPendingInvitations.length > 0 ? `<span class="badge badge-warning">${myPendingInvitations.length} invit.</span>` : ''}
+          </div>
+          <button type="button" class="btn btn-primary btn-sm btn-block" id="settings-household-btn">
+            Administrar hogar e integrantes
+          </button>
         </div>
         <div class="quick-actions-grid">
           <button type="button" class="btn btn-secondary" id="settings-supabase-config-btn">Conexión</button>
@@ -159,6 +183,10 @@ export function renderAjustesView(container, state, actions) {
 
   document.getElementById('settings-signout-btn')?.addEventListener('click', () => {
     actions.signOut();
+  });
+
+  document.getElementById('settings-household-btn')?.addEventListener('click', () => {
+    actions.openHouseholdManager();
   });
 
   document.getElementById('setting-theme-select')?.addEventListener('change', (e) => {
