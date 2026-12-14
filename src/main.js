@@ -1,7 +1,10 @@
 import { getSupabaseConfig, saveRuntimeSupabaseConfig } from './config.js';
 import { ComparatorService } from './comparator/comparator-service.js';
+import { HouseholdHistoryProvider } from './comparator/sources/household-history-provider.js';
+import { OdepaProvider } from './comparator/sources/odepa-provider.js';
 import { OfficialRetailAdapter } from './comparator/sources/official-retail-adapter.js';
 import { OpenPricesProvider } from './comparator/sources/open-prices-provider.js';
+import { SernacReferenceProvider } from './comparator/sources/sernac-provider.js';
 import { SupabaseCatalogProvider } from './comparator/sources/supabase-catalog-provider.js';
 import { HouseholdService } from './data/household-service.js';
 import {
@@ -61,12 +64,18 @@ const householdService = new HouseholdService(supabase);
 const cloudStore = new SupabaseCloudStore(supabase);
 const realtimeClient = new SupabaseRealtimeClient(supabase);
 const openPricesProvider = new OpenPricesProvider();
+const odepaProvider = new OdepaProvider();
+const sernacProvider = new SernacReferenceProvider();
+const householdHistoryProvider = new HouseholdHistoryProvider();
 const catalogProvider = new SupabaseCatalogProvider(supabase);
 const officialRetailAdapter = new OfficialRetailAdapter(supabase);
 const comparatorService = new ComparatorService({
   openPricesProvider,
   catalogProvider,
   officialAdapter: officialRetailAdapter,
+  odepaProvider,
+  sernacProvider,
+  householdHistoryProvider,
 });
 const syncEngine = new SyncEngine({
   repository,
@@ -125,8 +134,15 @@ const state = {
       category: 'all',
       formatLabel: '',
       barcode: '',
+      regionId: 'all',
     },
     searchResults: [],
+    otherStoreOffers: [],
+    equivalentOffers: [],
+    regionalReferences: [],
+    feriaSummary: null,
+    householdHistory: [],
+    hasAnyResults: false,
     listComparison: null,
     warnings: [],
   },
@@ -1011,8 +1027,17 @@ const actions = {
       const res = await comparatorService.searchProducts({
         householdId: state.activeHousehold?.id || null,
         ...state.comparator.filters,
+        allProducts: state.allProducts || [],
+        receipts: state.receipts || [],
+        months: state.months || [],
       });
       state.comparator.searchResults = res.results;
+      state.comparator.otherStoreOffers = res.otherStoreOffers || [];
+      state.comparator.equivalentOffers = res.equivalentOffers || [];
+      state.comparator.regionalReferences = res.regionalReferences || [];
+      state.comparator.feriaSummary = res.feriaSummary || null;
+      state.comparator.householdHistory = res.householdHistory || [];
+      state.comparator.hasAnyResults = Boolean(res.hasAnyResults);
       state.comparator.warnings = res.warnings || [];
       state.comparator.searchedOnce = true;
     } catch (err) {
@@ -1032,6 +1057,10 @@ const actions = {
       const res = await comparatorService.compareShoppingList({
         householdId: state.activeHousehold?.id || null,
         products: state.products || [],
+        regionId: state.comparator.filters?.regionId || 'all',
+        allProducts: state.allProducts || [],
+        receipts: state.receipts || [],
+        months: state.months || [],
       });
       state.comparator.listComparison = res;
       state.comparator.warnings = res.warnings || [];
@@ -1186,6 +1215,23 @@ const actions = {
           applyToShopping,
           applyToPantry,
         });
+        // Aprendizaje del comparador con los precios reales de la boleta
+        if (state.authUser && state.activeHousehold?.id && Array.isArray(receiptInput?.items)) {
+          await Promise.allSettled(
+            receiptInput.items.map((it) =>
+              comparatorService.learnFromPurchase({
+                householdId: state.activeHousehold.id,
+                supermarketCode: receiptInput.supermarketCode,
+                customStoreName: receiptInput.supermarket,
+                name: it.name,
+                category: it.category,
+                quantity: it.quantity,
+                unit: it.unit,
+                priceClp: it.priceClp,
+              })
+            )
+          );
+        }
         await hydrateFromStorage();
         render();
         notifySaveOutcome(

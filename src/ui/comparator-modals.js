@@ -63,10 +63,16 @@ export function openRecordPriceModal({
 
       <div class="form-row-2">
         <div class="field">
-          <label class="field-label" for="rp-store">Supermercado *</label>
+          <label class="field-label" for="rp-store">Comercio *</label>
           <select id="rp-store" class="select">
             <option value="lider">Líder Chile</option>
             <option value="tottus">Tottus Chile</option>
+            <option value="jumbo">Jumbo</option>
+            <option value="santa_isabel">Santa Isabel</option>
+            <option value="unimarc">Unimarc</option>
+            <option value="acuenta">SuperBodega aCuenta</option>
+            <option value="feria_libre">Feria Libre / Vega</option>
+            <option value="other_store">Otro comercio</option>
           </select>
         </div>
         <div class="field">
@@ -76,6 +82,11 @@ export function openRecordPriceModal({
             <input id="rp-price" class="input" type="text" inputmode="numeric" required placeholder="1690" />
           </div>
         </div>
+      </div>
+
+      <div class="field">
+        <label class="field-label" for="rp-region">Región / Comuna (opcional)</label>
+        <input id="rp-region" class="input" type="text" maxlength="80" placeholder="Ej: Santiago / Maipú" />
       </div>
 
       <div class="form-row-2">
@@ -151,6 +162,7 @@ export function openRecordPriceModal({
             formatLabel: `${contentVal} ${unitVal}`,
             supermarketCode: document.getElementById('rp-store').value,
             priceClp: document.getElementById('rp-price').value,
+            regionName: document.getElementById('rp-region')?.value.trim() || '',
             channel: document.getElementById('rp-channel').value,
             priceTier: document.getElementById('rp-tier').value,
             promoConditions: document.getElementById('rp-promo').value.trim(),

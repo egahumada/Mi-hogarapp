@@ -5,10 +5,22 @@ import { parseFormatSpec } from '../normalization.js';
 const OPEN_PRICES_BASE = 'https://prices.openfoodfacts.org/api/v1';
 const OFF_BASE = 'https://world.openfoodfacts.org/api/v2';
 
-function mapLocationToSupermarket(location) {
+function mapLocationToSupermarket(location, { includeOtherStores = false } = {}) {
+  const rawName = String(location?.osm_name || location?.osm_brand || '').trim();
   const brand = normalizeText(`${location?.osm_brand || ''} ${location?.osm_name || ''}`);
-  if (brand.includes('lider')) return 'lider';
-  if (brand.includes('tottus')) return 'tottus';
+  if (brand.includes('lider')) {
+    return { code: 'lider', name: 'Líder Chile', isPrimaryStore: true };
+  }
+  if (brand.includes('tottus')) {
+    return { code: 'tottus', name: 'Tottus Chile', isPrimaryStore: true };
+  }
+  if (includeOtherStores && rawName) {
+    return {
+      code: 'other_store',
+      name: rawName,
+      isPrimaryStore: false,
+    };
+  }
   return null;
 }
 
@@ -39,9 +51,9 @@ function mapOffCategoryToMiHogar(tags = []) {
   return 'despensa';
 }
 
-function mapOpenPriceItem(item) {
-  const supermarket = mapLocationToSupermarket(item.location);
-  if (!supermarket) return null;
+function mapOpenPriceItem(item, { includeOtherStores = false } = {}) {
+  const storeInfo = mapLocationToSupermarket(item.location, { includeOtherStores });
+  if (!storeInfo) return null;
 
   const prod = item.product || {};
   const code = item.product_code || prod.code || '';
@@ -59,7 +71,11 @@ function mapOpenPriceItem(item) {
 
   return {
     id: `open_prices:${item.id}`,
-    supermarket,
+    supermarket: storeInfo.code,
+    storeName: storeInfo.name,
+    isPrimaryStore: storeInfo.isPrimaryStore,
+    resultType: storeInfo.isPrimaryStore ? 'published_real' : 'other_store',
+    matchLevel: code ? 'exact' : 'equivalent',
     name,
     brand: prod.brands || '',
     category: mapOffCategoryToMiHogar(prod.categories_tags),
@@ -83,17 +99,18 @@ function mapOpenPriceItem(item) {
       ? `https://prices.openfoodfacts.org/products/${encodeURIComponent(code)}`
       : 'https://prices.openfoodfacts.org',
     locationDetail: item.location?.osm_display_name || item.location?.osm_name || '',
+    regionName: item.location?.osm_address_state || 'Chile',
   };
 }
 
 /**
  * Conector autorizado a la API pública Open Prices (Open Food Facts, licencia CC0/ODbL).
- * Consulta únicamente precios reales en CLP asociados a locales Líder y Tottus en Chile.
+ * Consulta precios reales en CLP de Líder, Tottus y (cuando includeOtherStores=true) otros comercios en Chile.
  */
 export class OpenPricesProvider {
   constructor({ fetchImpl } = {}) {
     this.fetch = fetchImpl || ((...args) => globalThis.fetch(...args));
-    this._cachedClpPrices = null;
+    this._cachedAllClpItems = null;
     this._cachedAt = 0;
   }
 
@@ -106,9 +123,9 @@ export class OpenPricesProvider {
     };
   }
 
-  async fetchChileLiderTottusPrices({ forceRefresh = false } = {}) {
-    if (!forceRefresh && this._cachedClpPrices && Date.now() - this._cachedAt < 120000) {
-      return this._cachedClpPrices;
+  async _fetchRawClpItems({ forceRefresh = false } = {}) {
+    if (!forceRefresh && this._cachedAllClpItems && Date.now() - this._cachedAt < 120000) {
+      return this._cachedAllClpItems;
     }
 
     const res = await this.fetch(`${OPEN_PRICES_BASE}/prices?currency=CLP&size=100`, {
@@ -118,13 +135,18 @@ export class OpenPricesProvider {
       throw new Error(`Open Prices respondió HTTP ${res.status}`);
     }
     const data = await res.json();
-    const mapped = (data?.items || []).map(mapOpenPriceItem).filter(Boolean);
-    this._cachedClpPrices = mapped;
+    const items = data?.items || [];
+    this._cachedAllClpItems = items;
     this._cachedAt = Date.now();
-    return mapped;
+    return items;
   }
 
-  async lookupBarcode(barcode) {
+  async fetchChileLiderTottusPrices({ forceRefresh = false, includeOtherStores = false } = {}) {
+    const rawItems = await this._fetchRawClpItems({ forceRefresh });
+    return rawItems.map((it) => mapOpenPriceItem(it, { includeOtherStores })).filter(Boolean);
+  }
+
+  async lookupBarcode(barcode, { includeOtherStores = false } = {}) {
     const clean = String(barcode ?? '').replace(/[^\d]/g, '');
     if (!clean) return { productMeta: null, offers: [] };
 
@@ -140,7 +162,9 @@ export class OpenPricesProvider {
     let offers = [];
     if (pricesRes.status === 'fulfilled' && pricesRes.value.ok) {
       const json = await pricesRes.value.json();
-      offers = (json?.items || []).map(mapOpenPriceItem).filter(Boolean);
+      offers = (json?.items || [])
+        .map((it) => mapOpenPriceItem(it, { includeOtherStores }))
+        .filter(Boolean);
     }
 
     let productMeta = null;
@@ -162,13 +186,13 @@ export class OpenPricesProvider {
     return { productMeta, offers };
   }
 
-  async search({ query = '', barcode = '', brand = '', category = '' } = {}) {
+  async search({ query = '', barcode = '', brand = '', category = '', includeOtherStores = false } = {}) {
     if (barcode) {
-      const { productMeta, offers } = await this.lookupBarcode(barcode);
+      const { productMeta, offers } = await this.lookupBarcode(barcode, { includeOtherStores });
       return { productMeta, offers };
     }
 
-    const all = await this.fetchChileLiderTottusPrices();
+    const all = await this.fetchChileLiderTottusPrices({ includeOtherStores });
     const q = normalizeText(query);
     const b = normalizeText(brand);
 

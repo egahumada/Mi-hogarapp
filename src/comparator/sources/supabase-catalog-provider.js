@@ -58,10 +58,15 @@ export class SupabaseCatalogProvider {
         name: prod.name,
       });
 
+      const isPrimaryStore = sm.code === 'lider' || sm.code === 'tottus';
       offers.push({
         id: p.id,
         catalogProductId: prod.id,
         supermarket: sm.code,
+        storeName: p.custom_store_name || sm.name || sm.code,
+        isPrimaryStore,
+        resultType: p.result_type || (isPrimaryStore ? 'published_real' : 'other_store'),
+        matchLevel: p.match_level || (prod.barcode ? 'exact' : 'equivalent'),
         name: prod.name,
         brand: prod.brand || '',
         category: prod.category || 'despensa',
@@ -77,6 +82,9 @@ export class SupabaseCatalogProvider {
         priceTier: p.price_tier || 'regular',
         promoConditions: p.promo_conditions || '',
         productUrl: p.product_url || '',
+        regionName: p.region_name || '',
+        communeName: p.commune_name || '',
+        locationDetail: [p.commune_name, p.region_name].filter(Boolean).join(', '),
         fetchedAt: p.fetched_at,
         validUntil: p.valid_until || null,
         sourceCode: src?.code || 'household_observed',
@@ -125,6 +133,7 @@ export class SupabaseCatalogProvider {
   async recordRealPrice({
     householdId,
     supermarketCode,
+    customStoreName = '',
     name,
     brand = '',
     category = 'despensa',
@@ -139,6 +148,8 @@ export class SupabaseCatalogProvider {
     priceTier = 'regular',
     promoConditions = '',
     productUrl = '',
+    regionName = '',
+    communeName = '',
     sourceCode = 'household_observed',
   }) {
     if (!householdId) {
@@ -151,10 +162,15 @@ export class SupabaseCatalogProvider {
 
     const userId = this.client.getUser()?.id || null;
     const refs = await this._loadReferenceIds();
-    const supermarket = refs.supermarketByCode.get(supermarketCode);
+    const supermarket =
+      refs.supermarketByCode.get(supermarketCode) || refs.supermarketByCode.get('other_store');
     const source = refs.sourceByCode.get(sourceCode) || refs.sourceByCode.get('household_observed');
     if (!supermarket) throw new Error('Supermercado no válido.');
     if (!source) throw new Error('Fuente de precio no encontrada en Supabase.');
+
+    const isPrimaryStore = supermarket.code === 'lider' || supermarket.code === 'tottus';
+    const resultType = isPrimaryStore ? 'published_real' : 'other_store';
+    const matchLevel = barcode ? 'exact' : 'equivalent';
 
     const measure = parseFormatSpec({ netContent, contentUnit, formatLabel, name });
     const existingCatalog = await this.client.rest(
@@ -202,44 +218,81 @@ export class SupabaseCatalogProvider {
     );
 
     const nowIso = new Date().toISOString();
-    const priceRows = await this.client.rest('/product_prices', {
-      method: 'POST',
-      headers: { Prefer: 'return=representation' },
-      body: {
-        id: generateId(),
-        catalog_product_id: catalogProduct.id,
-        supermarket_id: supermarket.id,
-        source_id: source.id,
-        household_id: householdId,
-        price_clp: cleanPrice,
-        regular_price_clp: regularPriceClp ? sanitizeCLP(regularPriceClp) : null,
-        promo_conditions: String(promoConditions || '').trim(),
-        channel,
-        price_tier: priceTier,
-        product_url: String(productUrl || '').trim(),
-        fetched_at: nowIso,
-        is_current: true,
-        created_by: userId,
-      },
-    });
+    const basePriceBody = {
+      id: generateId(),
+      catalog_product_id: catalogProduct.id,
+      supermarket_id: supermarket.id,
+      source_id: source.id,
+      household_id: householdId,
+      price_clp: cleanPrice,
+      regular_price_clp: regularPriceClp ? sanitizeCLP(regularPriceClp) : null,
+      promo_conditions: String(promoConditions || '').trim(),
+      channel,
+      price_tier: priceTier,
+      product_url: String(productUrl || '').trim(),
+      fetched_at: nowIso,
+      is_current: true,
+      created_by: userId,
+    };
 
-    await this.client.rest('/price_history', {
-      method: 'POST',
-      body: {
-        id: generateId(),
-        catalog_product_id: catalogProduct.id,
-        supermarket_id: supermarket.id,
-        source_id: source.id,
-        household_id: householdId,
-        price_clp: cleanPrice,
-        channel,
-        price_tier: priceTier,
-        promo_conditions: String(promoConditions || '').trim(),
-        product_url: String(productUrl || '').trim(),
-        recorded_at: nowIso,
-        created_by: userId,
-      },
-    });
+    const extendedPriceBody = {
+      ...basePriceBody,
+      match_level: matchLevel,
+      result_type: resultType,
+      region_name: String(regionName || '').trim(),
+      commune_name: String(communeName || '').trim(),
+      custom_store_name: String(customStoreName || '').trim(),
+    };
+
+    let priceRows;
+    try {
+      priceRows = await this.client.rest('/product_prices', {
+        method: 'POST',
+        headers: { Prefer: 'return=representation' },
+        body: extendedPriceBody,
+      });
+    } catch {
+      // Compatibilidad retroactiva si aún no se ejecutó Stage 5 SQL en Supabase
+      priceRows = await this.client.rest('/product_prices', {
+        method: 'POST',
+        headers: { Prefer: 'return=representation' },
+        body: basePriceBody,
+      });
+    }
+
+    const baseHistBody = {
+      id: generateId(),
+      catalog_product_id: catalogProduct.id,
+      supermarket_id: supermarket.id,
+      source_id: source.id,
+      household_id: householdId,
+      price_clp: cleanPrice,
+      channel,
+      price_tier: priceTier,
+      promo_conditions: String(promoConditions || '').trim(),
+      product_url: String(productUrl || '').trim(),
+      recorded_at: nowIso,
+      created_by: userId,
+    };
+
+    try {
+      await this.client.rest('/price_history', {
+        method: 'POST',
+        body: {
+          ...baseHistBody,
+          match_level: matchLevel,
+          result_type: resultType,
+          region_name: String(regionName || '').trim(),
+          commune_name: String(communeName || '').trim(),
+          custom_store_name: String(customStoreName || '').trim(),
+        },
+      });
+    } catch {
+      await this.client.rest('/price_history', {
+        method: 'POST',
+        body: baseHistBody,
+      });
+    }
 
     return {
       catalogProduct,

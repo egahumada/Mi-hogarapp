@@ -5,6 +5,28 @@ import { computeNormalizedUnitPrice, isPriceStale, parseFormatSpec } from './nor
 export const SUPERMARKETS = {
   lider: { code: 'lider', name: 'Líder', fullName: 'Líder Chile', color: '#0071ce' },
   tottus: { code: 'tottus', name: 'Tottus', fullName: 'Tottus Chile', color: '#16a34a' },
+  jumbo: { code: 'jumbo', name: 'Jumbo', fullName: 'Jumbo Chile', color: '#15803d' },
+  santa_isabel: { code: 'santa_isabel', name: 'Santa Isabel', fullName: 'Santa Isabel', color: '#dc2626' },
+  unimarc: { code: 'unimarc', name: 'Unimarc', fullName: 'Unimarc', color: '#b91c1c' },
+  acuenta: { code: 'acuenta', name: 'aCuenta', fullName: 'SuperBodega aCuenta', color: '#2563eb' },
+  feria_libre: { code: 'feria_libre', name: 'Feria Libre', fullName: 'Feria Libre / Vega', color: '#65a30d' },
+  other_store: { code: 'other_store', name: 'Otro comercio', fullName: 'Otro comercio', color: '#64748b' },
+};
+
+export const RESULT_TYPE_LABELS = {
+  published_real: 'Precio real publicado',
+  other_store: 'Precio de otra tienda',
+  equivalent_product: 'Producto equivalente',
+  regional_average: 'Precio promedio regional',
+  household_history: 'Precio histórico del hogar',
+};
+
+export const MATCH_LEVEL_LABELS = {
+  exact: 'Producto exacto',
+  equivalent: 'Producto equivalente',
+  similar: 'Producto similar',
+  average_reference: 'Precio promedio de referencia',
+  household_history: 'Historial de compras del hogar',
 };
 
 const STOP_WORDS = new Set(['de', 'del', 'la', 'el', 'los', 'las', 'en', 'con', 'sin', 'para', 'por', 'y', 'o']);
@@ -70,6 +92,116 @@ export function scoreProductMatch(querySpec, offer) {
   }
 
   return Math.min(1, recall * 0.8 + brandBonus + categoryBonus);
+}
+
+/**
+ * Clasifica explícitamente el nivel de coincidencia sin confundir nombres parecidos con productos idénticos.
+ * Devuelve { score, matchLevel }: 'exact' | 'equivalent' | 'similar' | 'average_reference' | 'household_history' | null.
+ */
+export function classifyMatch(querySpec, offer) {
+  if (!offer) return { score: 0, matchLevel: null };
+
+  if (offer.resultType === 'regional_average') {
+    const score = scoreProductMatch(querySpec, offer);
+    return { score, matchLevel: score >= 0.35 ? 'average_reference' : null };
+  }
+
+  if (offer.resultType === 'household_history') {
+    const score = scoreProductMatch(querySpec, offer);
+    return { score, matchLevel: score >= 0.4 ? 'household_history' : null };
+  }
+
+  if (querySpec.barcode && offer.barcode) {
+    if (querySpec.barcode === offer.barcode) {
+      return { score: 1.0, matchLevel: 'exact' };
+    }
+    return { score: 0.3, matchLevel: null };
+  }
+
+  const score = scoreProductMatch(querySpec, offer);
+  if (score < 0.35) return { score, matchLevel: null };
+
+  const qTokens = tokenizeProductName(querySpec.name || '');
+  const oTokens = tokenizeProductName(`${offer.name || ''}`);
+  const tokenHits = qTokens.filter((t) => oTokens.includes(t)).length;
+  const qBrand = normalizeText(querySpec.brand || '');
+  const oBrand = normalizeText(offer.brand || '');
+
+  // Nunca considerar idénticos si tienen marcas distintas explícitas
+  const brandsConflict = Boolean(qBrand && oBrand && qBrand !== oBrand);
+  const brandMatches = Boolean(qBrand && oBrand && qBrand === oBrand);
+
+  const qMeasure = querySpec.measure;
+  const oMeasure = offer.measure;
+  const sameDimension = areMeasuresCompatible(qMeasure, oMeasure);
+  const sameSize =
+    sameDimension &&
+    Math.abs((qMeasure?.baseAmount || 1) - (oMeasure?.baseAmount || 1)) < 0.05;
+
+  const isExact =
+    !brandsConflict &&
+    qTokens.length > 0 &&
+    tokenHits === qTokens.length &&
+    (!qMeasure || sameSize) &&
+    (!qBrand || brandMatches);
+
+  if (isExact && score >= 0.8) {
+    return { score, matchLevel: 'exact' };
+  }
+
+  if ((!qMeasure || !oMeasure || sameDimension) && score >= 0.55) {
+    return { score, matchLevel: 'equivalent' };
+  }
+
+  return { score, matchLevel: 'similar' };
+}
+
+export function buildFeriaComparisonSummary({
+  primaryOffers = [],
+  otherStoreOffers = [],
+  regionalOffers = [],
+  historyOffers = [],
+} = {}) {
+  const feriaRefs = regionalOffers.filter((r) => r.channelType === 'feria');
+  const superRefs = regionalOffers.filter((r) => r.channelType === 'supermercado');
+  const liveSuperOffers = [...primaryOffers, ...otherStoreOffers].filter(
+    (o) => o.measure?.dimension === 'weight' || o.normalizedPrice > 0
+  );
+
+  if (feriaRefs.length === 0 && superRefs.length === 0) return null;
+
+  const avgOf = (arr) =>
+    arr.length > 0
+      ? Math.round(arr.reduce((s, r) => s + (r.normalizedPrice || r.priceClp), 0) / arr.length)
+      : null;
+
+  const feriaAvg = avgOf(feriaRefs);
+  const feriaMin = feriaRefs.length > 0 ? Math.min(...feriaRefs.map((r) => r.minPriceClp || r.priceClp)) : null;
+  const feriaMax = feriaRefs.length > 0 ? Math.max(...feriaRefs.map((r) => r.maxPriceClp || r.priceClp)) : null;
+
+  const odepaSuperAvg = avgOf(superRefs);
+  const liveSuperAvg = avgOf(liveSuperOffers);
+  const supermarketRefAvg = liveSuperAvg ?? odepaSuperAvg;
+
+  const historyLatest = historyOffers[0] || null;
+  const savingsAtFeriaPerUnit =
+    feriaAvg && supermarketRefAvg && supermarketRefAvg > feriaAvg ? supermarketRefAvg - feriaAvg : 0;
+
+  return {
+    feriaCount: feriaRefs.length,
+    feriaAvgClp: feriaAvg,
+    feriaMinClp: feriaMin,
+    feriaMaxClp: feriaMax,
+    supermarketCount: superRefs.length + liveSuperOffers.length,
+    odepaSuperAvgClp: odepaSuperAvg,
+    liveSuperAvgClp: liveSuperAvg,
+    supermarketRefAvgClp: supermarketRefAvg,
+    historyLatest,
+    savingsAtFeriaPerUnit,
+    unitLabel: feriaRefs[0]?.measure?.baseUnit || superRefs[0]?.measure?.baseUnit || 'kg',
+    fetchedAt: (feriaRefs[0] || superRefs[0])?.fetchedAt || null,
+    regionLabel: (feriaRefs[0] || superRefs[0])?.regionName || 'Chile',
+  };
 }
 
 /**
@@ -220,8 +352,14 @@ export function compareProductAcrossStores(offers = [], { nowMs = Date.now(), al
 /**
  * Compara todos los productos de una lista mensual de compras contra ofertas de Líder y Tottus.
  */
-export function compareShoppingList(products = [], catalogOffers = [], { nowMs = Date.now() } = {}) {
+export function compareShoppingList(
+  products = [],
+  catalogOffers = [],
+  { nowMs = Date.now(), regionalOffers = [], historyOffers = [] } = {}
+) {
   const enrichedOffers = catalogOffers.map((o) => enrichOffer(o, nowMs));
+  const enrichedRegional = regionalOffers.map((o) => enrichOffer(o, nowMs));
+  const enrichedHistory = historyOffers.map((o) => enrichOffer(o, nowMs));
 
   const itemComparisons = [];
   let totalAllLider = 0;
@@ -235,6 +373,7 @@ export function compareShoppingList(products = [], catalogOffers = [], { nowMs =
   let tottusAvailableCount = 0;
   let bothMatchedCount = 0;
   let missingCount = 0;
+  let coveredAnySourceCount = 0;
 
   const recommendedForLider = [];
   const recommendedForTottus = [];
@@ -254,13 +393,54 @@ export function compareShoppingList(products = [], catalogOffers = [], { nowMs =
       measure: itemMeasure,
     };
 
-    const matchedOffers = enrichedOffers
-      .map((offer) => ({ offer, score: scoreProductMatch(querySpec, offer) }))
+    const primaryAndAlt = enrichedOffers
+      .map((offer) => ({ offer, cls: classifyMatch(querySpec, offer) }))
+      .filter((x) => x.cls.score >= 0.45 && x.cls.matchLevel)
+      .sort((a, b) => b.cls.score - a.cls.score);
+
+    const primaryMatched = primaryAndAlt
+      .filter((x) => x.offer.supermarket === 'lider' || x.offer.supermarket === 'tottus')
+      .map((x) => ({ ...x.offer, matchLevel: x.cls.matchLevel }));
+
+    const cmp = compareProductAcrossStores(primaryMatched, { nowMs, allowStale: true });
+
+    // Prioridad 2: otras tiendas
+    const otherStoreOffer =
+      primaryAndAlt.find(
+        (x) =>
+          x.offer.supermarket !== 'lider' &&
+          x.offer.supermarket !== 'tottus' &&
+          x.offer.resultType !== 'regional_average' &&
+          x.offer.resultType !== 'household_history'
+      )?.offer || null;
+
+    // Prioridad 3: equivalente / alternativa de otro tamaño o marca si falta alguno de Líder/Tottus
+    const equivalentOffer =
+      !cmp.lider || !cmp.tottus
+        ? primaryAndAlt.find((x) => x.cls.matchLevel === 'equivalent' || x.cls.matchLevel === 'similar')
+            ?.offer || null
+        : null;
+
+    // Prioridad 4: ODEPA regional (Feria libre vs Supermercado)
+    const regMatches = enrichedRegional
+      .map((r) => ({ r, score: scoreProductMatch(querySpec, r) }))
       .filter((x) => x.score >= 0.45)
       .sort((a, b) => b.score - a.score)
-      .map((x) => x.offer);
+      .map((x) => x.r);
+    const odepaFeriaOffer = regMatches.find((r) => r.channelType === 'feria') || null;
+    const odepaSuperOffer = regMatches.find((r) => r.channelType === 'supermercado') || null;
 
-    const cmp = compareProductAcrossStores(matchedOffers, { nowMs, allowStale: true });
+    // Prioridad 5: Historial del hogar
+    const historyOffer =
+      enrichedHistory
+        .map((h) => ({ h, score: scoreProductMatch(querySpec, h) }))
+        .filter((x) => x.score >= 0.45)
+        .sort((a, b) => b.score - a.score)[0]?.h || null;
+
+    const hasAnyData = Boolean(
+      cmp.lider || cmp.tottus || otherStoreOffer || equivalentOffer || odepaFeriaOffer || odepaSuperOffer || historyOffer
+    );
+    if (hasAnyData) coveredAnySourceCount += 1;
 
     // Calcular costo para la cantidad de la lista
     const calcLineCost = (offer) => {
@@ -324,6 +504,12 @@ export function compareShoppingList(products = [], catalogOffers = [], { nowMs =
       tottusOffer: cmp.tottus,
       liderLineCost,
       tottusLineCost,
+      otherStoreOffer,
+      equivalentOffer,
+      odepaFeriaOffer,
+      odepaSuperOffer,
+      historyOffer,
+      hasAnyData,
       bestStore,
       bestLineCost,
       lineSavings:
@@ -350,6 +536,7 @@ export function compareShoppingList(products = [], catalogOffers = [], { nowMs =
     tottusAvailableCount,
     bothMatchedCount,
     missingCount,
+    coveredAnySourceCount,
     totalAllLider,
     totalAllTottus,
     totalMixedBest,
