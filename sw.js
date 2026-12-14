@@ -1,4 +1,4 @@
-const CACHE_NAME = 'mi-hogar-v2.0.1';
+const CACHE_NAME = 'mi-hogar-v2.0.2';
 
 const APP_SHELL_ASSETS = [
   './',
@@ -81,20 +81,16 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Static assets: stale-while-revalidate for fast loads + freshness
+  // Static assets: network-first so updates on GitHub Pages appear immediately, with offline cache fallback
   event.respondWith(
-    caches.match(request).then((cached) => {
-      const networkFetch = fetch(request)
-        .then((response) => {
-          if (response && response.ok) {
-            const clone = response.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(request, clone));
-          }
-          return response;
-        })
-        .catch(() => cached);
-
-      return cached || networkFetch;
-    })
+    fetch(request)
+      .then((response) => {
+        if (response && response.ok) {
+          const clone = response.clone();
+          caches.open(CACHE_NAME).then((cache) => cache.put(request, clone));
+        }
+        return response;
+      })
+      .catch(() => caches.match(request))
   );
 });
