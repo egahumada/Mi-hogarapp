@@ -78,4 +78,20 @@ export class StorageAdapter {
   async clearAll() {
     throw new Error('Not implemented: clearAll()');
   }
+
+  async getSyncQueue(_householdId) {
+    return [];
+  }
+
+  async putSyncOp(op) {
+    return op;
+  }
+
+  async deleteSyncOp(_opId) {}
+
+  async getSyncMeta(_key) {
+    return null;
+  }
+
+  async putSyncMeta(_key, _value) {}
 }

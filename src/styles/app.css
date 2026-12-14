@@ -257,6 +257,43 @@ button {
   background: var(--success);
 }
 
+/* Sync & Offline Banner */
+.sync-banner-root {
+  padding: 0 16px;
+}
+
+.sync-banner-root:empty {
+  display: none;
+}
+
+.sync-status-bar {
+  margin-top: 10px;
+  border-radius: 12px;
+  padding: 10px 12px;
+  font-size: 0.81rem;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.sync-status-bar.is-offline {
+  background: var(--warning-soft);
+  border-color: color-mix(in srgb, var(--warning) 45%, var(--border));
+}
+
+.sync-status-bar.is-error {
+  background: var(--danger-soft);
+  border-color: color-mix(in srgb, var(--danger) 45%, var(--border));
+}
+
+.sync-status-bar.is-conflict {
+  background: var(--primary-soft);
+  border-color: color-mix(in srgb, var(--primary) 45%, var(--border));
+}
+
 /* Main */
 .app-main {
   flex: 1;

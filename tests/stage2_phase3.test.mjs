@@ -19,6 +19,8 @@ class ScopedInMemoryAdapter extends StorageAdapter {
     this.products = new Map();
     this.snapshots = new Map();
     this.settings = null;
+    this.syncQueue = new Map();
+    this.syncMeta = new Map();
   }
   async init() {}
   async getMonths(householdId = null) {
@@ -87,6 +89,25 @@ class ScopedInMemoryAdapter extends StorageAdapter {
     for (const m of months) this.months.set(m.id, structuredClone({ ...m, householdId }));
     for (const p of products) this.products.set(p.id, structuredClone({ ...p, householdId }));
     for (const s of snapshots) this.snapshots.set(s.id, structuredClone({ ...s, householdId }));
+  }
+  async getSyncQueue(householdId = null) {
+    const items = [...this.syncQueue.values()];
+    return (householdId ? items.filter((i) => i.householdId === householdId) : items).sort((a, b) =>
+      String(a.createdAt).localeCompare(String(b.createdAt))
+    );
+  }
+  async putSyncOp(op) {
+    this.syncQueue.set(op.opId, structuredClone(op));
+    return op;
+  }
+  async deleteSyncOp(opId) {
+    this.syncQueue.delete(opId);
+  }
+  async getSyncMeta(key) {
+    return this.syncMeta.get(key) || null;
+  }
+  async putSyncMeta(key, value) {
+    this.syncMeta.set(key, { key, value, updatedAt: new Date().toISOString() });
   }
 }
 

@@ -16,6 +16,9 @@ export function renderAjustesView(container, state, actions) {
     households,
     householdMembers,
     myPendingInvitations,
+    migrationCandidate,
+    pendingSyncCount,
+    syncStatus,
   } = state;
 
   const isConfigured = Boolean(supabaseConfig?.isConfigured);
@@ -74,6 +77,36 @@ export function renderAjustesView(container, state, actions) {
           <button type="button" class="btn btn-primary btn-sm btn-block" id="settings-household-btn">
             Administrar hogar e integrantes
           </button>
+          ${
+            activeHousehold && migrationCandidate?.hasData
+              ? `
+            <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; padding-top:6px; border-top:1px solid var(--border);">
+              <div style="font-size:0.78rem; color:var(--text-muted);">
+                ${
+                  migrationCandidate.alreadyMigrated
+                    ? `Datos locales respaldados y migrados`
+                    : `Datos locales: ${migrationCandidate.counts.products} prod., ${migrationCandidate.counts.months} mes(es)`
+                }
+              </div>
+              <button type="button" class="btn btn-secondary btn-sm" id="settings-migrate-btn">
+                ${migrationCandidate.alreadyMigrated ? 'Re-verificar' : 'Importar locales'}
+              </button>
+            </div>
+          `
+              : ''
+          }
+          ${
+            activeHousehold
+              ? `
+            <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; padding-top:6px; border-top:1px solid var(--border);">
+              <div style="font-size:0.78rem; color:var(--text-muted);">
+                Estado: <strong>${escapeHtml(syncStatus)}</strong> · Pendientes: ${pendingSyncCount || 0}
+              </div>
+              <button type="button" class="btn btn-secondary btn-sm" id="settings-sync-now-btn">Sincronizar</button>
+            </div>
+          `
+              : ''
+          }
         </div>
         <div class="quick-actions-grid">
           <button type="button" class="btn btn-secondary" id="settings-supabase-config-btn">Conexión</button>
@@ -187,6 +220,14 @@ export function renderAjustesView(container, state, actions) {
 
   document.getElementById('settings-household-btn')?.addEventListener('click', () => {
     actions.openHouseholdManager();
+  });
+
+  document.getElementById('settings-migrate-btn')?.addEventListener('click', () => {
+    actions.migrateLocalData();
+  });
+
+  document.getElementById('settings-sync-now-btn')?.addEventListener('click', () => {
+    actions.retrySync();
   });
 
   document.getElementById('setting-theme-select')?.addEventListener('change', (e) => {

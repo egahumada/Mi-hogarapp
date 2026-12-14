@@ -3,7 +3,7 @@ import { formatCLP, formatQuantity } from '../../domain/currency.js';
 import { escapeHtml, getCategoryIconSvg } from '../icons.js';
 
 export function renderInicioView(container, state, actions) {
-  const { activeMonth, products, summary, months } = state;
+  const { activeMonth, products, summary, months, activeHousehold, migrationCandidate } = state;
 
   const hasBudget = summary.totalBudget > 0;
   const pct = Math.min(100, Math.max(0, summary.progressPercent));
@@ -67,6 +67,22 @@ export function renderInicioView(container, state, actions) {
         <span>Saldo proyectado: <strong>${formatCLP(summary.projectedBalance)}</strong></span>
       </div>
     </section>
+
+    ${
+      activeHousehold && migrationCandidate?.hasData && !migrationCandidate?.alreadyMigrated
+        ? `
+      <div class="alert-banner is-info">
+        <div style="flex:1;">
+          <strong>Tienes datos locales sin importar</strong>
+          <div style="font-size:0.8rem; color:var(--text-muted); margin-top:2px;">
+            ${migrationCandidate.counts.products} producto(s) y ${migrationCandidate.counts.months} mes(es) en este dispositivo pueden sumarse a "${escapeHtml(activeHousehold.name)}".
+          </div>
+        </div>
+        <button type="button" class="btn btn-primary btn-sm" id="inicio-migrate-btn">Importar</button>
+      </div>
+    `
+        : ''
+    }
 
     ${
       !hasBudget
@@ -210,6 +226,7 @@ export function renderInicioView(container, state, actions) {
   `;
 
   document.getElementById('inicio-set-budget-btn')?.addEventListener('click', () => actions.navigate('presupuesto'));
+  document.getElementById('inicio-migrate-btn')?.addEventListener('click', () => actions.migrateLocalData());
   document.getElementById('inicio-go-budget-btn')?.addEventListener('click', () => actions.navigate('presupuesto'));
   document.getElementById('inicio-go-compras-btn')?.addEventListener('click', () => actions.navigate('compras'));
   document.getElementById('inicio-see-all-pending-btn')?.addEventListener('click', () => actions.navigate('compras'));

@@ -1,5 +1,9 @@
 import { getSupabaseConfig, saveRuntimeSupabaseConfig } from './config.js';
 import { HouseholdService } from './data/household-service.js';
+import {
+  detectLocalMigrationCandidate,
+  migrateLocalDataToHousehold,
+} from './data/migration.js';
 import { MiHogarRepository } from './data/repository.js';
 import { loadDemoData } from './data/seed.js';
 import { SupabaseClient } from './data/supabase-client.js';
@@ -9,6 +13,7 @@ import { SyncEngine } from './data/sync-engine.js';
 import { calculateMonthSummary } from './domain/calculations.js';
 import { PRODUCT_STATUS } from './domain/constants.js';
 import { openAuthModal, openSupabaseConfigModal } from './ui/auth-modals.js';
+import { escapeHtml } from './ui/icons.js';
 import {
   openAcceptInviteModal,
   openCreateHouseholdModal,
@@ -46,10 +51,15 @@ const syncEngine = new SyncEngine({
     await hydrateFromStorage();
     render();
   },
-  onStatusChange: ({ status, error }) => {
+  onStatusChange: ({ status, error, pendingCount, conflicts }) => {
     state.syncStatus = status;
     state.syncError = error || null;
+    state.pendingSyncCount = pendingCount ?? 0;
+    state.syncConflicts = conflicts || [];
     updateChrome();
+  },
+  onConflict: (conflict) => {
+    showToast(conflict.message);
   },
 });
 
@@ -74,6 +84,10 @@ const state = {
   pendingInviteToken: null,
   syncStatus: 'idle',
   syncError: null,
+  pendingSyncCount: 0,
+  syncConflicts: [],
+  migrationCandidate: null,
+  isOnline: typeof navigator !== 'undefined' ? navigator.onLine !== false : true,
   filters: {
     search: '',
     status: 'all',
@@ -141,15 +155,20 @@ async function loadHouseholdContext() {
 async function activateHouseholdSync() {
   if (state.authUser && state.activeHousehold) {
     repository.setHouseholdScope(state.activeHousehold.id);
-    syncEngine.start(state.activeHousehold.id);
+    await syncEngine.start(state.activeHousehold.id);
     try {
       await syncEngine.pullHousehold(state.activeHousehold.id);
     } catch {
       // Si falla la red, continuamos usando el caché local del hogar en IndexedDB
     }
+    state.migrationCandidate = await detectLocalMigrationCandidate(
+      repository.adapter,
+      state.activeHousehold.id
+    );
   } else {
     syncEngine.stop();
     repository.setHouseholdScope(null);
+    state.migrationCandidate = null;
   }
   await hydrateFromStorage();
 }
@@ -175,20 +194,26 @@ function updateChrome() {
   if (subtitleEl && state.activeMonth) {
     if (state.activeHousehold) {
       const syncTag =
-        state.syncStatus === 'syncing'
+        !state.isOnline || state.syncStatus === 'offline'
+          ? ` · Sin conexión${state.pendingSyncCount > 0 ? ` (${state.pendingSyncCount})` : ''}`
+          : state.syncStatus === 'syncing'
           ? ' · Sincronizando...'
-          : state.syncStatus === 'offline'
-          ? ' · Sin conexión'
           : state.syncStatus === 'error'
           ? ' · Error de sync'
+          : state.pendingSyncCount > 0
+          ? ` · Pendientes (${state.pendingSyncCount})`
           : ' · Sincronizado';
       subtitleEl.textContent = `${state.activeHousehold.name}${syncTag}`;
+    } else if (!state.isOnline) {
+      subtitleEl.textContent = 'Sin conexión (modo local)';
     } else if (state.activeMonth.status === 'closed') {
       subtitleEl.textContent = 'Mes cerrado (solo lectura o reabrir)';
     } else {
       subtitleEl.textContent = 'Control mensual';
     }
   }
+
+  renderSyncBanner();
 
   const accBtn = document.getElementById('account-header-btn');
   if (accBtn) {
@@ -205,6 +230,53 @@ function updateChrome() {
       btn.removeAttribute('aria-current');
     }
   });
+}
+
+function renderSyncBanner() {
+  const root = document.getElementById('sync-banner-root');
+  if (!root) return;
+
+  const parts = [];
+
+  if (!state.isOnline || (state.activeHousehold && state.syncStatus === 'offline')) {
+    const pendingText =
+      state.pendingSyncCount > 0
+        ? ` · ${state.pendingSyncCount} cambio(s) pendiente(s) por sincronizar`
+        : ' · Guardando cambios localmente';
+    parts.push(`
+      <div class="sync-status-bar is-offline">
+        <span><strong>Sin conexión</strong>${pendingText}</span>
+      </div>
+    `);
+  } else if (state.activeHousehold && state.syncStatus === 'error') {
+    parts.push(`
+      <div class="sync-status-bar is-error">
+        <span><strong>Error de sincronización:</strong> ${escapeHtml(state.syncError || 'No se pudo sincronizar')}</span>
+        <button type="button" class="btn btn-secondary btn-sm" id="banner-retry-sync-btn">Reintentar</button>
+      </div>
+    `);
+  } else if (state.activeHousehold && state.pendingSyncCount > 0) {
+    parts.push(`
+      <div class="sync-status-bar">
+        <span><strong>${state.pendingSyncCount} cambio(s) pendiente(s)</strong> de subir al hogar</span>
+        <button type="button" class="btn btn-primary btn-sm" id="banner-retry-sync-btn">Sincronizar</button>
+      </div>
+    `);
+  }
+
+  if (state.syncConflicts.length > 0) {
+    const latest = state.syncConflicts[state.syncConflicts.length - 1];
+    parts.push(`
+      <div class="sync-status-bar is-conflict">
+        <span>${escapeHtml(latest.message)}</span>
+        <button type="button" class="btn btn-ghost btn-sm" id="banner-dismiss-conflict-btn">Entendido</button>
+      </div>
+    `);
+  }
+
+  root.innerHTML = parts.join('');
+  document.getElementById('banner-retry-sync-btn')?.addEventListener('click', () => actions.retrySync());
+  document.getElementById('banner-dismiss-conflict-btn')?.addEventListener('click', () => actions.dismissConflicts());
 }
 
 function render({ keepFocusId = null } = {}) {
@@ -704,6 +776,61 @@ const actions = {
   toast(msg) {
     showToast(msg);
   },
+
+  async retrySync() {
+    if (!state.activeHousehold) return;
+    try {
+      const res = await syncEngine.flushQueue();
+      await syncEngine.pullHousehold(state.activeHousehold.id);
+      await hydrateFromStorage();
+      render();
+      if (res.remaining === 0) {
+        showToast('Sincronización completada');
+      }
+    } catch (err) {
+      showToast(err.message || 'No se pudo sincronizar aún', { variant: 'error' });
+    }
+  },
+
+  dismissConflicts() {
+    syncEngine.clearConflicts();
+    renderSyncBanner();
+  },
+
+  async migrateLocalData() {
+    if (!state.activeHousehold) {
+      showToast('Primero crea o selecciona un hogar', { variant: 'error' });
+      return;
+    }
+
+    const counts = state.migrationCandidate?.counts || { months: 0, products: 0, snapshots: 0 };
+    openConfirmModal({
+      title: 'Importar datos locales al hogar',
+      message: `Se importarán ${counts.months} mes(es), ${counts.products} producto(s) y ${counts.snapshots} historial(es) a "${state.activeHousehold.name}" sin duplicar ni borrar tu copia local.`,
+      confirmLabel: 'Importar ahora',
+      onConfirm: async () => {
+        try {
+          const res = await migrateLocalDataToHousehold({
+            adapter: repository.adapter,
+            cloudStore,
+            householdId: state.activeHousehold.id,
+          });
+          await syncEngine.pullHousehold(state.activeHousehold.id);
+          state.migrationCandidate = await detectLocalMigrationCandidate(
+            repository.adapter,
+            state.activeHousehold.id
+          );
+          await hydrateFromStorage();
+          render();
+          showToast(
+            `Migración verificada: ${res.counts.products} productos y ${res.counts.months} listas`
+          );
+        } catch (err) {
+          showToast(err.message || 'Error durante la migración', { variant: 'error' });
+        }
+      },
+    });
+  },
 };
 
 function bindGlobalEvents() {
@@ -723,6 +850,19 @@ function bindGlobalEvents() {
     } else {
       actions.openAuth();
     }
+  });
+
+  window.addEventListener('online', async () => {
+    state.isOnline = true;
+    updateChrome();
+    if (state.authUser && state.activeHousehold) {
+      await actions.retrySync();
+    }
+  });
+
+  window.addEventListener('offline', () => {
+    state.isOnline = false;
+    updateChrome();
   });
 
   window.addEventListener('beforeinstallprompt', (e) => {
